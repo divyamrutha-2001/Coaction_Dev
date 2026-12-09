@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>API Library — 3 UX ideas (mockup)</title>
+<style>
+  :root { --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --bg:#f1f5f9; --surface:#fff; --navy:#101827; --brand:#0e7490; --brand-soft:#ecfeff; --ok:#047857; --ok-soft:#ecfdf5; --warn:#b45309; --warn-soft:#fffbeb; --get:#2563eb; --post:#059669; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Segoe UI", system-ui, sans-serif; color:var(--ink); background:var(--bg); }
+  header.top { background:var(--navy); color:#fff; padding:14px 24px; display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+  header.top h1 { font-size:18px; margin:0; font-weight:800; }
+  header.top p { margin:0; color:#94a3b8; font-size:13px; }
+  .switch { display:flex; gap:6px; margin-left:auto; }
+  .switch button { border:1px solid #334155; background:transparent; color:#e2e8f0; padding:8px 14px; border-radius:8px; font-weight:700; cursor:pointer; }
+  .switch button.on { background:#fff; color:var(--navy); }
+  main { display:grid; grid-template-columns: minmax(0,1fr) 320px; gap:20px; padding:20px 24px; }
+  .notes { background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:18px; align-self:start; position:sticky; top:20px; font-size:14px; line-height:1.5; }
+  .notes h2 { font-size:16px; margin:0 0 6px; }
+  .notes ul { padding-left:18px; margin:8px 0; }
+  .notes .tag { display:inline-block; font-size:11px; font-weight:800; letter-spacing:.04em; text-transform:uppercase; color:var(--brand); }
+  .frame { background:var(--surface); border:1px solid var(--line); border-radius:12px; overflow:hidden; box-shadow:0 10px 30px rgba(15,23,42,.08); }
+  .chrome { height:44px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:12px; padding:0 16px; font-size:13px; }
+  .chrome .logo { font-weight:900; color:var(--navy); }
+  .chrome .search { flex:1; max-width:380px; height:30px; border:1px solid var(--line); border-radius:8px; display:flex; align-items:center; padding:0 10px; color:var(--muted); }
+  .screen { height:640px; overflow:auto; position:relative; }
+  .idea { display:none; } .idea.on { display:block; }
+  .badge { display:inline-flex; align-items:center; gap:4px; font-size:11px; font-weight:700; border-radius:999px; padding:2px 8px; border:1px solid var(--line); color:var(--muted); background:#fff; white-space:nowrap; }
+  .badge.ok { color:var(--ok); background:var(--ok-soft); border-color:#a7f3d0; }
+  .badge.warn { color:var(--warn); background:var(--warn-soft); border-color:#fde68a; }
+  .badge.info { color:var(--brand); background:var(--brand-soft); border-color:#a5f3fc; }
+  .btn { border:1px solid var(--line); background:#fff; border-radius:8px; padding:7px 12px; font-weight:700; font-size:13px; cursor:pointer; color:var(--ink); }
+  .btn.primary { background:var(--navy); color:#fff; border-color:var(--navy); }
+  .m { font-family: Consolas, monospace; font-size:12px; }
+  .method { display:inline-block; min-width:46px; text-align:center; color:#fff; font-weight:800; font-size:11px; border-radius:6px; padding:3px 6px; }
+  .method.get { background:var(--get); } .method.post { background:var(--post); }
+  .muted { color:var(--muted); }
+  .hl { outline:2px dashed #f59e0b; outline-offset:3px; border-radius:8px; }
+  .callout { position:absolute; background:#f59e0b; color:#111; font-size:11px; font-weight:800; padding:3px 8px; border-radius:6px; z-index:5; }
+
+  /* Idea 1 */
+  .browse { padding:22px; }
+  .browse .filters { display:flex; gap:8px; flex-wrap:wrap; margin:12px 0 18px; }
+  .chip { border:1px solid var(--line); border-radius:999px; padding:5px 12px; font-size:12px; font-weight:700; background:#fff; cursor:pointer; }
+  .chip.on { background:var(--navy); color:#fff; border-color:var(--navy); }
+  .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(230px,1fr)); gap:14px; }
+  .card { border:1px solid var(--line); border-radius:12px; padding:14px; cursor:pointer; transition:.15s; background:#fff; }
+  .card:hover { border-color:#67e8f9; box-shadow:0 8px 20px rgba(14,116,144,.12); transform:translateY(-2px); }
+  .card h3 { margin:0 0 4px; font-size:15px; }
+  .card p { margin:0 0 10px; font-size:12px; color:var(--muted); min-height:32px; }
+  .card .row { display:flex; gap:6px; flex-wrap:wrap; }
+  .detail-head { position:sticky; top:0; background:#fff; z-index:3; border-bottom:1px solid var(--line); padding:12px 22px 0; }
+  .crumb { font-size:12px; color:var(--muted); display:flex; gap:6px; align-items:center; }
+  .crumb a { color:var(--brand); cursor:pointer; font-weight:700; }
+  .title-row { display:flex; align-items:center; gap:10px; margin:6px 0 10px; flex-wrap:wrap; }
+  .title-row h2 { margin:0; font-size:22px; }
+  .title-row .actions { margin-left:auto; display:flex; gap:8px; }
+  .tabs { display:flex; gap:2px; }
+  .tabs span { padding:9px 14px; font-size:13px; font-weight:700; color:var(--muted); border-bottom:3px solid transparent; cursor:pointer; }
+  .tabs span.on { color:var(--ink); border-color:var(--brand); }
+  .detail-body { padding:20px 22px; display:grid; gap:14px; }
+  .op { border:1px solid var(--line); border-radius:10px; padding:10px 12px; display:flex; gap:10px; align-items:center; }
+  .op .path { font-family:Consolas, monospace; font-size:13px; font-weight:700; }
+  .op .sum { color:var(--muted); font-size:12px; margin-left:auto; }
+  .section h4 { margin:6px 0 8px; font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
+
+  /* Idea 2 */
+  .split { display:grid; grid-template-columns: 260px minmax(0,1fr); height:640px; }
+  .rail { border-right:1px solid var(--line); overflow:auto; background:#f8fafc; }
+  .rail .item { padding:10px 14px; border-bottom:1px solid var(--line); cursor:pointer; font-size:13px; }
+  .rail .item.on { background:#fff; border-left:3px solid var(--brand); padding-left:11px; }
+  .rail .item small { display:block; color:var(--muted); font-size:11px; }
+  .pane { overflow:auto; }
+  .pane .sticky { position:sticky; top:0; background:#fff; z-index:3; border-bottom:1px solid var(--line); padding:12px 20px 0; }
+  .pane-grid { display:grid; grid-template-columns: minmax(0,1fr) 170px; gap:18px; padding:18px 20px; }
+  .toc { position:sticky; top:118px; align-self:start; font-size:12px; border-left:2px solid var(--line); padding-left:10px; display:grid; gap:6px; }
+  .toc a { color:var(--muted); text-decoration:none; font-weight:600; } .toc a.on { color:var(--brand); }
+  .expand { border:1px solid var(--line); border-radius:10px; padding:12px; }
+  .code { background:#0f172a; color:#e2e8f0; border-radius:8px; padding:10px 12px; font-family:Consolas, monospace; font-size:12px; white-space:pre; overflow:hidden; }
+  .more { margin-top:6px; font-size:12px; font-weight:700; color:var(--brand); cursor:pointer; }
+
+  /* Idea 3 */
+  .ov { padding:22px; display:grid; gap:16px; }
+  .summary { border:1px solid var(--line); border-radius:14px; padding:18px; display:grid; grid-template-columns: 1.3fr 1fr 1fr; gap:18px; background:linear-gradient(180deg,#fff, #f8fafc); }
+  .summary h3 { margin:0 0 6px; font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
+  .summary .big { font-size:14px; line-height:1.5; }
+  .env-row { display:flex; justify-content:space-between; align-items:center; padding:6px 0; border-bottom:1px dashed var(--line); font-size:13px; }
+  .quick { display:flex; gap:8px; flex-wrap:wrap; }
+  .eplist .op { cursor:pointer; } .eplist .op:hover { border-color:#67e8f9; background:#f0fdfa; }
+  .docs-strip { display:flex; gap:8px; flex-wrap:wrap; }
+  .doc-chip { border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:12px; font-weight:600; background:#fff; cursor:pointer; }
+  .drawer { position:absolute; top:0; right:0; bottom:0; width:430px; background:#fff; border-left:1px solid var(--line); box-shadow:-20px 0 40px rgba(15,23,42,.15); transform:translateX(105%); transition:transform .25s ease; z-index:10; display:flex; flex-direction:column; }
+  .drawer.open { transform:none; }
+  .drawer .dh { padding:14px 16px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:8px; }
+  .drawer .db { padding:16px; overflow:auto; display:grid; gap:12px; font-size:13px; }
+  .field label { display:block; font-size:12px; font-weight:700; margin-bottom:4px; }
+  .field input, .field select { width:100%; height:32px; border:1px solid var(--line); border-radius:6px; padding:0 8px; }
+  .resp { border:1px solid #a7f3d0; background:var(--ok-soft); border-radius:8px; padding:10px; }
+  .scrim { position:absolute; inset:0; background:rgba(15,23,42,.25); opacity:0; pointer-events:none; transition:.2s; z-index:9; }
+  .scrim.open { opacity:1; pointer-events:auto; }
+  @media (max-width: 1100px) {
+    main { grid-template-columns: minmax(0,1fr); }
+    .notes { position:static; order:-1; }
+    .summary { grid-template-columns: 1fr; }
+    .split { grid-template-columns: 180px minmax(0,1fr); }
+    .pane-grid { grid-template-columns: minmax(0,1fr); }
+    .toc { display:none; }
+    .drawer { width:min(430px, 92%); }
+  }
+</style>
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>API Library — three UX ideas</h1>
+    <p>Clickable mockup. Data is illustrative (based on BookingAPI); nothing here calls a real API.</p>
+  </div>
+  <div class="switch" role="tablist">
+    <button class="on" data-idea="1">1 · Browse → Detail</button>
+    <button data-idea="2">2 · Calm split view</button>
+    <button data-idea="3">3 · Guided overview</button>
+  </div>
+</header>
+
+<main>
+  <div class="frame">
+    <div class="chrome"><span class="logo">CoAction Developer Workbench</span><span class="search">Search APIs…</span><span class="muted" style="margin-left:auto">dvudattu · Admin</span></div>
+
+    <!-- IDEA 1 -->
+    <section class="idea on" id="idea-1">
+      <div class="screen" id="i1-browse">
+        <div class="browse">
+          <h2 style="margin:0">API Library</h2>
+          <div class="muted" style="font-size:13px">58 APIs · pick one to see documentation, environments and Try it out</div>
+          <div class="filters">
+            <span class="chip on">All</span><span class="chip">Try it out ready</span><span class="chip">Reviewed contract</span><span class="chip">Has documents</span><span class="chip">Partner APIs</span><span class="chip">Core APIs</span>
+          </div>
+          <div class="grid" id="i1-grid"></div>
+        </div>
+      </div>
+      <div class="screen" id="i1-detail" style="display:none">
+        <div class="detail-head">
+          <div class="crumb"><a id="i1-back">← API Library</a> <span>›</span> <span>BookingAPI</span></div>
+          <div class="title-row">
+            <h2>BookingAPI</h2>
+            <span class="badge ok">Reviewed contract</span><span class="badge ok">Try it out ready</span>
+            <div class="actions"><button class="btn">Switch API ▾</button><button class="btn">Download OpenAPI</button><button class="btn primary">Try it out</button></div>
+          </div>
+          <div class="tabs"><span class="on">Overview</span><span>Endpoints</span><span>Try it out</span><span>Documents</span><span>Examples</span><span>Access</span><span>Change log</span></div>
+        </div>
+        <div class="detail-body">
+          <div class="section"><h4>About</h4><div>Accepts bordereaux submissions from partners, validates them and books them into Core API. Coaction.BookingApi · ProSight IT / BookingAPI.</div></div>
+          <div class="section"><h4>Endpoints (6)</h4>
+            <div style="display:grid; gap:8px" id="i1-ops"></div>
+          </div>
+          <div class="section"><h4>Supporting documents</h4><div class="docs-strip"><span class="doc-chip">📄 Bordereaux API Architecture Draft · v2</span><span class="doc-chip">📄 Field mapping · v1.3</span><button class="btn">Upload documents</button></div></div>
+          <div class="section"><h4>Everything flows on one page</h4><div class="muted" style="font-size:13px">Swagger, documents and examples render at full height — the page is the only scrollbar. The header stays pinned so actions are always reachable.</div></div>
+          <div style="height:380px; border:1px dashed var(--line); border-radius:10px; display:grid; place-items:center; color:var(--muted)">… full-height Swagger / content continues here (no inner scroll box) …</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- IDEA 2 -->
+    <section class="idea" id="idea-2">
+      <div class="split">
+        <div class="rail" id="i2-rail"></div>
+        <div class="pane" id="i2-pane">
+          <div class="sticky">
+            <div class="title-row" style="margin-top:0"><h2 style="font-size:20px">BookingAPI</h2><span class="badge ok">Try it out ready</span><div class="actions"><button class="btn">Download OpenAPI</button></div></div>
+            <div class="tabs"><span>Overview</span><span class="on">Document</span><span>Examples</span><span>Access</span><span>Change log</span></div>
+          </div>
+          <div class="pane-grid">
+            <div style="display:grid; gap:16px">
+              <div id="s-env" class="expand"><b>Environment</b> <select style="margin-left:8px; height:30px; border-radius:6px; border:1px solid var(--line)"><option>Development (via Workbench)</option></select> <span class="badge ok" style="margin-left:6px">reachable</span></div>
+              <div id="s-endpoints" class="expand">
+                <b>Endpoints</b> <span class="muted" style="font-size:12px">— shown at natural height, no inner scrollbar</span>
+                <div style="display:grid; gap:8px; margin-top:10px" id="i2-ops"></div>
+              </div>
+              <div id="s-models" class="expand">
+                <b>Request example</b>
+                <div class="code" id="i2-code">{
+  "meta": { "requestId": "…", "responseDetail": "Business" },
+  "payload": {
+    "producerCode": "150149",
+    "lob": "WorkersCompensation",
+    "insured": { "name": "…" },</div>
+                <div class="more" id="i2-more">Show more ▾</div>
+              </div>
+              <div id="s-docs" class="expand"><b>Supporting documents</b><div class="docs-strip" style="margin-top:8px"><span class="doc-chip">📄 Architecture Draft · v2</span><span class="doc-chip">📄 Field mapping · v1.3</span></div></div>
+              <div style="height:260px"></div>
+            </div>
+            <nav class="toc"><b style="color:var(--ink)">On this page</b><a href="#s-env" class="on">Environment</a><a href="#s-endpoints">Endpoints</a><a href="#s-models">Request example</a><a href="#s-docs">Documents</a></nav>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- IDEA 3 -->
+    <section class="idea" id="idea-3">
+      <div class="screen">
+        <div class="detail-head">
+          <div class="crumb"><a>← API Library</a> <span>›</span> <span>BookingAPI</span></div>
+          <div class="title-row"><h2>BookingAPI</h2><span class="badge ok">Reviewed contract</span></div>
+          <div class="tabs"><span class="on">Overview</span><span>Try it out</span><span>Endpoints</span><span>Documents</span><span>Access</span></div>
+        </div>
+        <div class="ov">
+          <div class="summary">
+            <div><h3>What it does</h3><div class="big">Accepts partner bordereaux, validates them and books them into Core API.</div>
+              <div class="quick" style="margin-top:12px"><button class="btn primary" id="i3-try">▶ Try it out</button><button class="btn">View endpoints</button><button class="btn">Download OpenAPI</button></div></div>
+            <div><h3>Environments</h3>
+              <div class="env-row"><span>Development</span><span class="badge ok">Ready</span></div>
+              <div class="env-row"><span>QA</span><span class="badge warn">Not configured</span></div>
+              <div class="env-row"><span>Local (your PC)</span><span class="badge">Offline</span></div></div>
+            <div><h3>Authentication</h3><div class="big">Bearer token from <b>Security API</b><br><span class="muted" style="font-size:12px">POST /v2/security/createtoken with your PartnerID</span></div>
+              <div style="margin-top:8px"><span class="badge info">Version: use v1</span></div></div>
+          </div>
+          <div class="section eplist"><h4>Endpoints — click one to open it</h4><div style="display:grid; gap:8px" id="i3-ops"></div></div>
+          <div class="section"><h4>Documents</h4><div class="docs-strip"><span class="doc-chip">📄 Architecture Draft · v2</span><span class="doc-chip">📄 Field mapping · v1.3</span><span class="doc-chip">＋ Upload</span></div></div>
+        </div>
+        <div class="scrim" id="i3-scrim"></div>
+        <aside class="drawer" id="i3-drawer" aria-label="Endpoint">
+          <div class="dh"><span class="method get" id="d-method">GET</span><span class="m" id="d-path" style="font-weight:700"></span><button class="btn" id="d-close" style="margin-left:auto">✕</button></div>
+          <div class="db">
+            <div class="muted" id="d-sum"></div>
+            <div class="field"><label>Environment</label><select><option>Development</option></select></div>
+            <div class="field"><label>version</label><select><option>1</option><option>1.0</option></select></div>
+            <div class="field" id="d-cid"><label>correlationId <span class="muted">(from a previous submission)</span></label><input placeholder="e.g. returned in meta.correlationId" /></div>
+            <div class="field"><label>Token</label><input placeholder="Paste token from Security API" /></div>
+            <button class="btn primary" id="d-exec">Execute</button>
+            <div class="resp" id="d-resp" style="display:none"><b>200 OK</b> · 84 ms<div class="code" style="margin-top:8px">{ "service": "BookingAPI", "status": "Healthy" }</div></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </div>
+
+  <aside class="notes" id="notes"></aside>
+</main>
+
+<script>
+  const apis = [
+    ['BookingAPI', 'Partner bordereaux submission, validation and status.', ['ok:Try it out ready', 'ok:Reviewed']],
+    ['PartnerBookingAPI', 'Partner-facing gateway that forwards to BookingAPI.', ['warn:Needs environment', 'info:Generated draft']],
+    ['ProSight.CoreAPI.Security', 'Issues and validates partner JWTs.', ['warn:Review contract', 'info:Generated draft']],
+    ['Location Api', 'Location lookup and validation.', ['info:Generated draft']],
+    ['Policy Api', 'Policy data for Core services.', ['info:Generated draft']],
+    ['Account Api', 'Account and insured records.', ['info:Generated draft']],
+    ['Claim Api', 'Claim intake and status.', ['info:Generated draft']],
+    ['Note Api', 'Notes attached to policies and claims.', ['info:Generated draft']],
+  ]
+  const ops = [
+    ['post', '/v1/booking/bordereaux', 'Submit a bordereau'],
+    ['post', '/v1/booking/bordereaux/validate', 'Validate without booking'],
+    ['get', '/v1/booking/bordereaux/{correlationId}/status', 'Submission status'],
+    ['get', '/v1/booking/health/healthcheck', 'Health (no token)'],
+    ['get', '/v1/booking/health/version', 'Version (no token)'],
+    ['get', '/v1/booking/health/repocheck', 'Repository check'],
+  ]
+  const badge = (b) => { const [t, l] = b.split(':'); return `<span class="badge ${t}">${l}</span>` }
+  const opRow = ([m, p, s], i) => `<div class="op" data-i="${i}"><span class="method ${m}">${m.toUpperCase()}</span><span class="path">${p}</span><span class="sum">${s}</span></div>`
+
+  // Idea 1
+  document.getElementById('i1-grid').innerHTML = apis.map(([n, d, b], i) => `<div class="card" data-i="${i}"><h3>${n}</h3><p>${d}</p><div class="row">${b.map(badge).join('')}</div></div>`).join('')
+  document.getElementById('i1-ops').innerHTML = ops.map(opRow).join('')
+  document.querySelectorAll('#i1-grid .card').forEach((c) => c.onclick = () => { document.getElementById('i1-browse').style.display = 'none'; document.getElementById('i1-detail').style.display = 'block' })
+  document.getElementById('i1-back').onclick = () => { document.getElementById('i1-detail').style.display = 'none'; document.getElementById('i1-browse').style.display = 'block' }
+
+  // Idea 2
+  document.getElementById('i2-rail').innerHTML = apis.concat(apis.slice(3)).map(([n, d], i) => `<div class="item ${i === 0 ? 'on' : ''}">${n}<small>${d}</small></div>`).join('')
+  document.getElementById('i2-ops').innerHTML = ops.map(opRow).join('')
+  document.getElementById('i2-more').onclick = (e) => { document.getElementById('i2-code').textContent += `\n    "coverages": [ … ],\n    "premium": { … }\n  }\n}`; e.target.remove() }
+  const pane = document.getElementById('i2-pane')
+  pane.querySelectorAll('.toc a').forEach((a) => a.onclick = (e) => { e.preventDefault(); pane.querySelectorAll('.toc a').forEach((x) => x.classList.remove('on')); a.classList.add('on'); pane.scrollTo({ top: document.querySelector(a.getAttribute('href')).offsetTop - 120, behavior: 'smooth' }) })
+
+  // Idea 3
+  document.getElementById('i3-ops').innerHTML = ops.map(opRow).join('')
+  const drawer = document.getElementById('i3-drawer'), scrim = document.getElementById('i3-scrim')
+  const open = (i) => { const [m, p, s] = ops[i]; const dm = document.getElementById('d-method'); dm.className = `method ${m}`; dm.textContent = m.toUpperCase(); document.getElementById('d-path').textContent = p; document.getElementById('d-sum').textContent = s; document.getElementById('d-cid').style.display = p.includes('{correlationId}') ? '' : 'none'; document.getElementById('d-resp').style.display = 'none'; drawer.classList.add('open'); scrim.classList.add('open') }
+  const close = () => { drawer.classList.remove('open'); scrim.classList.remove('open') }
+  document.querySelectorAll('#i3-ops .op').forEach((o) => o.onclick = () => open(+o.dataset.i))
+  document.getElementById('i3-try').onclick = () => open(3)
+  document.getElementById('d-close').onclick = close; scrim.onclick = close
+  document.getElementById('d-exec').onclick = () => { document.getElementById('d-resp').style.display = '' }
+
+  // Switcher + notes
+  const notes = {
+    1: `<span class="tag">Idea 1</span><h2>Browse → Detail (one scrollbar)</h2>
+        <ul><li><b>Step 1:</b> full-width cards with filters and readiness badges.</li><li><b>Step 2:</b> click a card → dedicated API page with breadcrumb, pinned header and tabs.</li><li>Content renders at full height — the page is the <b>only</b> scrollbar.</li><li>Back returns to the list; “Switch API” jumps without going back.</li></ul>
+        <p class="muted">Try it: click <b>BookingAPI</b>, then “← API Library”.</p>`,
+    2: `<span class="tag">Idea 2</span><h2>Calm split view (two predictable scrollers)</h2>
+        <ul><li>Left list scrolls on its own; can collapse to a rail.</li><li>Right panel is the only content scroller; the outer page never scrolls.</li><li>No boxes-in-boxes: long code uses <b>Show more</b> instead of an inner scrollbar.</li><li>Sticky tabs + “On this page” index for quick jumps.</li></ul>
+        <p class="muted">Try it: scroll the right panel, click the index links, click “Show more”.</p>`,
+    3: `<span class="tag">Idea 3</span><h2>Guided overview + endpoint drawer</h2>
+        <ul><li>One summary card answers: what is it, is it ready, how do I authenticate.</li><li>Endpoints are a compact list; clicking one opens a <b>drawer</b> with parameters and Execute.</li><li>The drawer scrolls only while open; the page stays short.</li><li>Documents become chips that open a full-screen preview.</li></ul>
+        <p class="muted">Try it: click an endpoint or “▶ Try it out”, then Execute.</p>
+        <p><b>Recommended:</b> Idea 1’s flow + Idea 3’s summary card and drawer inside the detail page.</p>`,
+  }
+  const show = (n) => { document.querySelectorAll('.switch button').forEach((b) => b.classList.toggle('on', b.dataset.idea === String(n))); document.querySelectorAll('.idea').forEach((s) => s.classList.toggle('on', s.id === `idea-${n}`)); document.getElementById('notes').innerHTML = notes[n] }
+  document.querySelectorAll('.switch button').forEach((b) => b.onclick = () => show(b.dataset.idea))
+  show(1)
+</script>
+</body>
+</html>

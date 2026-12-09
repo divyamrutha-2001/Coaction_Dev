@@ -90,8 +90,8 @@ export function detectSpec(filePath, content) {
   return { format: match[1] === 'openapi' ? 'OpenAPI' : 'Swagger', specVersion: match[2], title: title?.[1] || '', apiVersion: version?.[1] || '' }
 }
 
-// Validates org/project/repo/branch/path, walks the folder recursively, and returns detected specs with content.
-export async function syncAzureSource(source) {
+// Read-only: validates org/project/repo/branch and returns the context needed to read files at the branch head.
+export async function openRepository(source) {
   for (const field of ['organizationUrl', 'project', 'repository', 'branch', 'catalogPath']) {
     if (!String(source[field] || '').trim()) throw fail(400, `${field} is required.`)
   }
@@ -105,11 +105,16 @@ export async function syncAzureSource(source) {
   await adoGet(`${org}/_apis/projects/${project}?api-version=${API_VERSION}`, auth, `Project "${source.project}" was not found in ${org}.`)
   const repo = await adoGet(`${org}/${project}/_apis/git/repositories/${repoName}?api-version=${API_VERSION}`, auth, `Repository "${source.repository}" was not found in project "${source.project}".`)
   const refs = await adoGet(`${org}/${project}/_apis/git/repositories/${repo.id}/refs?filter=${encodeURIComponent(`heads/${branch}`)}&api-version=${API_VERSION}`, auth, `Branch "${branch}" was not found.`)
-  if (!(refs.value || []).some((ref) => ref.name === `refs/heads/${branch}`)) throw fail(404, `Branch "${branch}" was not found in "${source.repository}".`)
-
+  const ref = (refs.value || []).find((entry) => entry.name === `refs/heads/${branch}`)
+  if (!ref) throw fail(404, `Branch "${branch}" was not found in "${source.repository}".`)
   const version = `versionDescriptor.version=${encodeURIComponent(branch)}&versionDescriptor.versionType=branch`
+  return { org, project, auth, branch, version, scopePath, repositoryId: repo.id, defaultBranch: repo.defaultBranch, headCommit: ref.objectId || '' }
+}
+
+export async function listRepositoryItems(ctx) {
+  const { org, project, auth, branch, version, scopePath, repositoryId } = ctx
   const tree = await adoGet(
-    `${org}/${project}/_apis/git/repositories/${repo.id}/items?scopePath=${encodeURIComponent(scopePath)}&recursionLevel=Full&${version}&api-version=${API_VERSION}`,
+    `${org}/${project}/_apis/git/repositories/${repositoryId}/items?scopePath=${encodeURIComponent(scopePath)}&recursionLevel=Full&${version}&api-version=${API_VERSION}`,
     auth,
     `Folder "${scopePath}" was not found on branch "${branch}".`,
   )
@@ -118,24 +123,39 @@ export async function syncAzureSource(source) {
   if (scopePath !== '/' && !items.some((item) => item.isFolder && item.path.replace(/\/+$/, '').toLowerCase() === target)) {
     throw fail(404, `"${scopePath}" is not a folder on branch "${branch}".`)
   }
+  return items
+}
+
+// Returns '' for files that are too large or not text.
+export async function readRepositoryFile(ctx, filePath, maxBytes = MAX_FILE_BYTES) {
+  const { org, project, auth, version, repositoryId } = ctx
+  const file = await adoGet(
+    `${org}/${project}/_apis/git/repositories/${repositoryId}/items?path=${encodeURIComponent(filePath)}&includeContent=true&${version}&api-version=${API_VERSION}`,
+    auth,
+    `File "${filePath}" disappeared during sync.`,
+  )
+  const content = typeof file.content === 'string' ? file.content : ''
+  return content.length > maxBytes ? '' : content
+}
+
+// Validates org/project/repo/branch/path, walks the folder recursively, and returns detected specs with content.
+export async function syncAzureSource(source) {
+  const ctx = await openRepository(source)
+  const items = await listRepositoryItems(ctx)
   const candidates = items.filter((item) => !item.isFolder && item.gitObjectType === 'blob' && SPEC_EXT.test(item.path))
 
   const files = []
   for (const item of candidates.slice(0, MAX_FILES)) {
-    const file = await adoGet(
-      `${org}/${project}/_apis/git/repositories/${repo.id}/items?path=${encodeURIComponent(item.path)}&includeContent=true&${version}&api-version=${API_VERSION}`,
-      auth,
-      `File "${item.path}" disappeared during sync.`,
-    )
-    const content = typeof file.content === 'string' ? file.content : ''
-    if (content.length > MAX_FILE_BYTES) continue
+    const content = await readRepositoryFile(ctx, item.path)
+    if (!content) continue
     const spec = detectSpec(item.path, content)
     if (spec) files.push({ path: item.path, objectId: item.objectId, commitId: item.commitId, ...spec, content })
   }
 
   return {
-    repositoryId: repo.id,
-    defaultBranch: repo.defaultBranch,
+    repositoryId: ctx.repositoryId,
+    defaultBranch: ctx.defaultBranch,
+    headCommit: ctx.headCommit,
     scannedFiles: candidates.length,
     truncated: candidates.length > MAX_FILES,
     files,
@@ -167,7 +187,21 @@ export async function ensureCatalogSourcesSchema(query) {
   console.log('✓ Ensured catalog_sources table exists')
 }
 
-function toSource(row) {
+export const DEFAULT_SYNC_MINUTES = 15
+const MAX_BACKOFF_FACTOR = 8
+
+// Consecutive failed runs (newest first in sync_history) back off exponentially: 1x, 2x, 4x, 8x the interval.
+export function nextRunAt(row) {
+  if (!row || row.sync_mode === 'Manual') return null
+  const interval = (row.sync_interval_minutes || DEFAULT_SYNC_MINUTES) * 60000
+  const history = Array.isArray(row.sync_history) ? row.sync_history : []
+  let failures = 0
+  while (failures < history.length && history[failures].status === 'failed') failures += 1
+  const last = row.last_discovery_at ? new Date(row.last_discovery_at).getTime() : 0
+  return new Date(last + interval * Math.min(2 ** failures, MAX_BACKOFF_FACTOR))
+}
+
+export function toSource(row) {
   return {
     id: row.id,
     name: row.name,
@@ -179,16 +213,34 @@ function toSource(row) {
     catalogPath: row.catalog_path,
     authMode: row.auth_mode,
     syncMode: row.sync_mode,
+    syncIntervalMinutes: row.sync_interval_minutes || DEFAULT_SYNC_MINUTES,
     status: row.status,
     lastSync: row.last_sync,
     lastError: row.last_error,
     specCount: row.spec_count,
     files: (row.discovered_files || []).map(({ content, ...meta }) => meta),
+    lastCommit: row.last_commit || null,
+    discovery: row.last_discovery || null,
+    syncHistory: (row.sync_history || []).slice(0, 20),
+    nextSyncAt: nextRunAt(row),
   }
+}
+
+// Paths changed between two commits (read-only diff). Returns null when the diff cannot be listed completely.
+export async function changedPaths(ctx, baseCommit) {
+  const { org, project, auth, repositoryId, headCommit } = ctx
+  const diff = await adoGet(
+    `${org}/${project}/_apis/git/repositories/${repositoryId}/diffs/commits?baseVersion=${encodeURIComponent(baseCommit)}&baseVersionType=commit&targetVersion=${encodeURIComponent(headCommit)}&targetVersionType=commit&$top=2000&api-version=${API_VERSION}`,
+    auth,
+    'Previous commit not found.',
+  )
+  if (diff.allChangesIncluded === false) return null
+  return (diff.changes || []).map((change) => change.item?.path).filter(Boolean)
 }
 
 function cleanInput(body) {
   const pick = (key, fallback = '') => String(body?.[key] ?? fallback).trim().slice(0, 500)
+  const minutes = Number.parseInt(body?.syncIntervalMinutes, 10)
   return {
     name: pick('name') || pick('repository') || 'Catalog source',
     provider: 'Azure Repos',
@@ -198,34 +250,19 @@ function cleanInput(body) {
     branch: pick('branch', 'main'),
     catalogPath: pick('catalogPath', '/'),
     authMode: pick('authMode', 'Personal access token'),
-    syncMode: pick('syncMode', 'Manual'),
+    syncMode: ['Manual', 'On schedule', 'On repository change'].includes(pick('syncMode')) ? pick('syncMode') : 'On schedule',
+    syncIntervalMinutes: Number.isFinite(minutes) ? Math.min(1440, Math.max(5, minutes)) : DEFAULT_SYNC_MINUTES,
   }
 }
 
-async function runSync(query, id) {
-  const { rows } = await query('SELECT * FROM catalog_sources WHERE id = $1', [id])
-  if (!rows[0]) throw fail(404, 'Catalog source not found.')
-  const source = toSource(rows[0])
-  try {
-    const result = await syncAzureSource(source)
-    const updated = await query(
-      `UPDATE catalog_sources SET status = 'Connected', last_sync = NOW(), last_error = NULL, spec_count = $2,
-         discovered_files = $3::jsonb, updated_at = NOW() WHERE id = $1 RETURNING *`,
-      [id, result.files.length, JSON.stringify(result.files)],
-    )
-    return { ok: true, source: toSource(updated.rows[0]), scannedFiles: result.scannedFiles, truncated: result.truncated, files: result.files }
-  } catch (error) {
-    const message = error.expose ? error.message : 'Sync failed unexpectedly.'
-    const updated = await query(
-      `UPDATE catalog_sources SET status = 'Error', last_error = $2, updated_at = NOW() WHERE id = $1 RETURNING *`,
-      [id, message],
-    )
-    if (!error.expose) console.error('[catalog-sources] sync failed:', error)
-    return { ok: false, status: error.status || 500, message, source: toSource(updated.rows[0]) }
+// `discovery` = { start(id, { force, actor }), status(id) } from backend/discovery.js.
+export function registerCatalogSourceRoutes(app, { query, discovery }) {
+  const loadSource = async (id) => {
+    const { rows } = await query('SELECT * FROM catalog_sources WHERE id = $1', [id])
+    if (!rows[0]) throw fail(404, 'Catalog source not found.')
+    return toSource(rows[0])
   }
-}
 
-export function registerCatalogSourceRoutes(app, { query }) {
   app.get('/api/catalog-sources', async (_req, res, next) => {
     try {
       const { rows } = await query('SELECT * FROM catalog_sources ORDER BY created_at')
@@ -235,18 +272,40 @@ export function registerCatalogSourceRoutes(app, { query }) {
     }
   })
 
-  // Saving always runs a real connection check; the stored status reflects the outcome.
+  // Read-only picker for the Add source form: repositories (and default branches) in the projects already connected.
+  app.get('/api/catalog-sources/repositories', async (_req, res, next) => {
+    try {
+      const { rows } = await query('SELECT DISTINCT organization_url, project FROM catalog_sources')
+      const connected = new Set((await query('SELECT lower(project) AS p, lower(repository) AS r FROM catalog_sources')).rows.map((row) => `${row.p}|${row.r}`))
+      const auth = authHeader({ authMode: 'Personal access token' })
+      const result = []
+      for (const row of rows) {
+        const org = parseOrganizationUrl(row.organization_url)
+        const repos = (await adoGet(`${org}/${encodeURIComponent(row.project)}/_apis/git/repositories?api-version=${API_VERSION}`, auth, `Project "${row.project}" was not found.`)).value || []
+        for (const repo of repos) {
+          if (repo.isDisabled) continue
+          result.push({ organizationUrl: row.organization_url, project: row.project, repository: repo.name, defaultBranch: String(repo.defaultBranch || '').replace(/^refs\/heads\//, '') || 'main', connected: connected.has(`${row.project.toLowerCase()}|${repo.name.toLowerCase()}`) })
+        }
+      }
+      res.json(result.sort((a, b) => a.repository.localeCompare(b.repository)))
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  // Saving starts discovery; its first stage is the real connection check.
   app.post('/api/catalog-sources', async (req, res, next) => {
     try {
       const input = cleanInput(req.body)
       parseOrganizationUrl(input.organizationUrl)
       const id = randomUUID()
       await query(
-        `INSERT INTO catalog_sources (id, name, provider, organization_url, project, repository, branch, catalog_path, auth_mode, sync_mode)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-        [id, input.name, input.provider, input.organizationUrl, input.project, input.repository, input.branch, input.catalogPath, input.authMode, input.syncMode],
+        `INSERT INTO catalog_sources (id, name, provider, organization_url, project, repository, branch, catalog_path, auth_mode, sync_mode, sync_interval_minutes)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+        [id, input.name, input.provider, input.organizationUrl, input.project, input.repository, input.branch, input.catalogPath, input.authMode, input.syncMode, input.syncIntervalMinutes],
       )
-      res.status(201).json(await runSync(query, id))
+      const job = await discovery.start(id, { force: true, actor: req.principal?.email, trigger: 'connect' })
+      res.status(201).json({ source: await loadSource(id), discovery: job })
     } catch (error) {
       next(error)
     }
@@ -258,39 +317,53 @@ export function registerCatalogSourceRoutes(app, { query }) {
       parseOrganizationUrl(input.organizationUrl)
       const { rowCount } = await query(
         `UPDATE catalog_sources SET name=$2, organization_url=$3, project=$4, repository=$5, branch=$6, catalog_path=$7,
-           auth_mode=$8, sync_mode=$9, updated_at=NOW() WHERE id=$1`,
-        [req.params.id, input.name, input.organizationUrl, input.project, input.repository, input.branch, input.catalogPath, input.authMode, input.syncMode],
+           auth_mode=$8, sync_mode=$9, sync_interval_minutes=$10, last_commit=NULL, updated_at=NOW() WHERE id=$1`,
+        [req.params.id, input.name, input.organizationUrl, input.project, input.repository, input.branch, input.catalogPath, input.authMode, input.syncMode, input.syncIntervalMinutes],
       )
       if (!rowCount) throw fail(404, 'Catalog source not found.')
-      res.json(await runSync(query, req.params.id))
+      const job = await discovery.start(req.params.id, { force: true, actor: req.principal?.email, trigger: 'update' })
+      res.json({ source: await loadSource(req.params.id), discovery: job })
     } catch (error) {
       next(error)
     }
   })
 
+  // Discovered API rows are kept (documents, grants and curated metadata stay attached); they are hidden while no source owns them.
   app.delete('/api/catalog-sources/:id', async (req, res, next) => {
     try {
       await query('DELETE FROM catalog_sources WHERE id = $1', [req.params.id])
+      discovery.removed(req.params.id)
       res.status(204).end()
     } catch (error) {
       next(error)
     }
   })
 
-  app.post('/api/catalog-sources/:id/sync', async (req, res, next) => {
+  app.get('/api/catalog-sources/:id/discovery', async (req, res, next) => {
     try {
-      res.json(await runSync(query, req.params.id))
+      await loadSource(req.params.id)
+      res.json(await discovery.status(req.params.id))
     } catch (error) {
       next(error)
     }
   })
 
-  app.post('/api/catalog-sources/sync', async (_req, res, next) => {
+  // Unchanged repositories are skipped unless `force` is set (Retry / re-analyze).
+  app.post('/api/catalog-sources/:id/sync', async (req, res, next) => {
+    try {
+      await loadSource(req.params.id)
+      res.json(await discovery.start(req.params.id, { force: req.body?.force === true, actor: req.principal?.email, trigger: req.body?.force === true ? 'reanalyze' : 'manual' }))
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  app.post('/api/catalog-sources/sync', async (req, res, next) => {
     try {
       const { rows } = await query('SELECT id FROM catalog_sources ORDER BY created_at')
-      const results = []
-      for (const row of rows) results.push(await runSync(query, row.id))
-      res.json(results.map(({ files, ...rest }) => rest))
+      const jobs = []
+      for (const row of rows) jobs.push(await discovery.start(row.id, { force: false, actor: req.principal?.email, trigger: 'manual' }))
+      res.json(jobs)
     } catch (error) {
       next(error)
     }

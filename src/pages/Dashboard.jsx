@@ -1,22 +1,24 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { Area, AreaChart, Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import {
   ArrowRight,
   Boxes,
-  CircleAlert,
+  FlaskConical,
+  GitBranch,
   Network,
-  Users,
 } from 'lucide-react'
 import { api, formatNumber } from '../api/client.js'
-import { ErrorState, LoadingState, StatusBadge, shortDate, useNarrow } from '../components/ui.jsx'
+import { ErrorState, LoadingState, shortDate, useNarrow } from '../components/ui.jsx'
+
+const DOMAIN_COLORS = ['#0f766e', '#2563eb', '#7c3aed', '#f59e0b', '#0891b2', '#db2777', '#4f46e5', '#65a30d', '#94a3b8']
 
 export default function Dashboard() {
   const narrow = useNarrow()
   const dashboard = useQuery({ queryKey: ['dashboard'], queryFn: api.dashboard })
   const catalog = useQuery({ queryKey: ['apis'], queryFn: api.apis })
-  const access = useQuery({ queryKey: ['access'], queryFn: api.access })
+  const sourcesQuery = useQuery({ queryKey: ['catalogSources'], queryFn: api.catalogSources })
 
   useEffect(() => {
     if (window.location.hash === '#attention') {
@@ -24,62 +26,43 @@ export default function Dashboard() {
     }
   }, [dashboard.data])
 
-  if (dashboard.isLoading) return <LoadingState label="Loading workbench dashboard" />
   if (dashboard.isError) return <ErrorState title="Unable to load the dashboard" onRetry={() => dashboard.refetch()} />
+  if (!dashboard.data) return <LoadingState label="Loading workbench dashboard" />
 
   const data = dashboard.data
   const apis = catalog.data || []
   const days = data.callsByDay || []
-  const flagged = apis.filter((item) => item.lifecycle === 'Draft' || item.lifecycle === 'Deprecated')
-  const draftCount = flagged.filter((item) => item.lifecycle === 'Draft').length
-  const deprecatedCount = flagged.filter((item) => item.lifecycle === 'Deprecated').length
-  const pendingAccess = access.data?.summary?.pendingRequests || 0
-  const totalCalls = sum(days, 'calls')
   const peakCalls = [...days].sort((a, b) => b.calls - a.calls)[0]
   const peakErrors = [...days].sort((a, b) => (b.errors || 0) - (a.errors || 0))[0]
-  const publishedPercent = data.totalApis ? Math.round((data.publishedCnt / data.totalApis) * 100) : 0
+  const sources = sourcesQuery.data || []
+  const scheduledRepos = sources.filter((source) => source.syncMode !== 'Manual').length
+  const tryableCount = apis.filter((item) => item.tryable).length
+  const tryablePercent = apis.length ? Math.round((tryableCount / apis.length) * 100) : 0
+  const domainCounts = new Map()
+  for (const item of apis) domainCounts.set(item.domain || 'Uncategorized', (domainCounts.get(item.domain || 'Uncategorized') || 0) + 1)
+  const domains = [...domainCounts.entries()].sort((a, b) => b[1] - a[1]).map(([name, value], index) => ({ name, value, color: DOMAIN_COLORS[index % DOMAIN_COLORS.length] }))
 
-  const ownerChart = (data.topOwners || []).map((owner) => ({
-    owner: owner.owner.replace(' Team', ''),
-    calls: owner.calls,
+  const demandChart = (data.topDomains || []).map((entry) => ({
+    domain: entry.domain,
+    calls: entry.calls,
   }))
 
   return (
     <div className="control-tower flex flex-col gap-3">
-      <section className="rounded-lg border border-line bg-surface p-4 shadow-sm">
-        <div className="grid items-center gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-md bg-graphite px-2.5 py-1 text-xs font-bold uppercase tracking-[0.18em] text-white">Control tower</span>
-            </div>
-            <div className="mt-3">
-              <h1 className="text-3xl font-bold text-ink">API Developer Workbench</h1>
-              <p className="mt-2 max-w-2xl text-sm leading-6 text-ink-muted">
-                One place to publish APIs, browse the catalog, try requests in the Sandbox, and trace a policy across the services that touched it.
-              </p>
-            </div>
-          </div>
-          <div className="rounded-lg bg-navy p-4 text-white">
-            <div className="flex items-center justify-between gap-4">
-              <p className="text-sm font-semibold text-slate-100">Published APIs</p>
-              <p className="text-2xl font-black">{data.publishedCnt}<span className="text-base text-slate-300">/{data.totalApis}</span></p>
-            </div>
-            <div className="mt-2 h-1.5 rounded-md bg-white/10">
-              <div className="h-full rounded-md bg-gradient-to-r from-cyan-300 to-emerald-300" style={{ width: `${publishedPercent}%` }} />
-            </div>
-            <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-              <MiniStat label="Published" value={`${publishedPercent}%`} />
-              <MiniStat label="Draft" value={draftCount} highlight={draftCount > 0} />
-              <MiniStat label="Deprecated" value={deprecatedCount} />
-            </div>
-          </div>
+      <section className="rounded-lg border border-line bg-surface px-4 py-3 shadow-sm">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-md bg-graphite px-2.5 py-1 text-xs font-bold uppercase tracking-[0.18em] text-white">Control tower</span>
         </div>
+        <h1 className="mt-2 text-2xl font-bold text-ink">API Developer Workbench</h1>
+        <p className="mt-1 max-w-2xl text-sm text-ink-muted">
+          One place to browse the catalog, review discovered APIs, and trace a policy across the services that touched it.
+        </p>
       </section>
 
-      <section className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
-        <Kpi icon={Boxes} label="Catalog" value={formatNumber(data.totalApis)} detail={`${formatNumber(data.publishedCnt)} published`} />
-        <Kpi icon={CircleAlert} label="Needs action" value={formatNumber(flagged.length + pendingAccess)} detail={`${draftCount} draft · ${pendingAccess} access`} tone={flagged.length + pendingAccess ? 'amber' : 'slate'} />
-        <Kpi icon={Users} label="Consumers" value={formatNumber(data.consumersCnt)} detail={`${formatNumber(data.apisCalled || 0)} of ${formatNumber(data.totalApis)} APIs called`} />
+      <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+        <Kpi icon={Boxes} label="Total APIs" value={formatNumber(data.totalApis)} detail={`${domains.length} domains · ${formatNumber(data.apisCalled || 0)} called`} />
+        <Kpi icon={FlaskConical} label="Try it out ready" value={formatNumber(tryableCount)} detail={`${tryablePercent}% of APIs have an approved environment`} tone={tryableCount ? 'cyan' : 'amber'} />
+        <Kpi icon={GitBranch} label="Connected repos" value={formatNumber(sources.length)} detail={`Azure DevOps · ${scheduledRepos} auto-sync`} tone="violet" />
         <PeakCallsKpi days={days} peakCalls={peakCalls} />
       </section>
 
@@ -124,31 +107,55 @@ export default function Dashboard() {
         </div>
 
         <div className="rounded-lg border border-line bg-surface p-4 shadow-sm">
-          <div className="mb-2 flex items-center justify-between gap-3">
-            <div>
-              <h2 className="text-xl font-black text-ink">Consumer demand</h2>
-              <p className="mt-1 text-sm text-ink-muted">Top owners ranked by call volume.</p>
-            </div>
-            <Link to="/usage" className="inline-flex items-center gap-1 text-sm font-bold text-cyan-700 hover:text-cyan-900">
-              Usage <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </Link>
-          </div>
-          <div className="grid gap-5">
-            <div className="h-56 min-w-0">
+          <h2 className="text-xl font-black text-ink">APIs by domain</h2>
+          <div className="mt-2 flex items-center gap-4">
+            <div className="relative h-36 w-36 shrink-0">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={ownerChart} layout="vertical" margin={{ left: 8, right: 8, top: 4, bottom: 4 }}>
-                  <CartesianGrid stroke="var(--border)" strokeDasharray="3 7" horizontal={false} />
-                  <XAxis type="number" tickFormatter={(value) => formatNumber(value)} tick={{ fontSize: 11, fill: 'var(--text-muted)' }} axisLine={false} tickLine={false} />
-                  <YAxis type="category" dataKey="owner" width={168} tick={{ fontSize: 11, fill: 'var(--text-muted)' }} axisLine={false} tickLine={false} />
-                  <Tooltip formatter={(value) => [formatNumber(value), 'Calls']} />
-                  <Bar dataKey="calls" fill="#2563eb" radius={[0, 4, 4, 0]} />
-                </BarChart>
+                <PieChart>
+                  <Pie data={domains} dataKey="value" innerRadius="72%" outerRadius="100%" startAngle={90} endAngle={-270} stroke="none">
+                    {domains.map((entry) => <Cell key={entry.name} fill={entry.color} />)}
+                  </Pie>
+                </PieChart>
               </ResponsiveContainer>
+              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                <span className="text-2xl font-black text-ink">{domains.length}</span>
+                <span className="text-xs font-medium text-ink-muted">Domains</span>
+              </div>
             </div>
+            <ul className="min-w-0 flex-1 divide-y divide-line text-sm">
+              {domains.map((entry) => (
+                <li key={entry.name} className="flex items-center justify-between gap-2 py-1">
+                  <span className="flex min-w-0 items-center gap-2 text-ink"><span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: entry.color }} /><span className="truncate">{entry.name}</span></span>
+                  <span className="font-bold text-ink">{entry.value}</span>
+                </li>
+              ))}
+            </ul>
           </div>
         </div>
       </section>
 
+      <section className="rounded-lg border border-line bg-surface p-4 shadow-sm">
+        <div className="mb-2 flex items-center justify-between gap-3">
+          <div>
+            <h2 className="text-xl font-black text-ink">Consumer demand</h2>
+            <p className="mt-1 text-sm text-ink-muted">Domains ranked by call volume (last 30 days).</p>
+          </div>
+          <Link to="/usage" className="inline-flex items-center gap-1 text-sm font-bold text-cyan-700 hover:text-cyan-900">
+            Usage <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </Link>
+        </div>
+        <div className="h-56 min-w-0">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={demandChart} layout="vertical" margin={{ left: 8, right: 8, top: 4, bottom: 4 }}>
+              <CartesianGrid stroke="var(--border)" strokeDasharray="3 7" horizontal={false} />
+              <XAxis type="number" tickFormatter={(value) => formatNumber(value)} tick={{ fontSize: 11, fill: 'var(--text-muted)' }} axisLine={false} tickLine={false} />
+              <YAxis type="category" dataKey="domain" width={168} tick={{ fontSize: 11, fill: 'var(--text-muted)' }} axisLine={false} tickLine={false} />
+              <Tooltip formatter={(value) => [formatNumber(value), 'Calls']} />
+              <Bar dataKey="calls" fill="#2563eb" radius={[0, 4, 4, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </section>
     </div>
   )
 }
@@ -249,17 +256,4 @@ function formatLongDay(value) {
   const date = match ? new Date(+match[1], +match[2] - 1, +match[3]) : new Date(value)
   if (Number.isNaN(date.getTime())) return shortDate(value)
   return date.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
-}
-
-function MiniStat({ label, value, highlight }) {
-  return (
-    <div className={`rounded-lg px-2 py-2 ring-1 ${highlight ? 'bg-amber-400/15 ring-amber-300/50' : 'bg-white/[0.07] ring-white/10'}`}>
-      <p className={`text-xl font-bold leading-tight ${highlight ? 'text-amber-200' : 'text-white'}`}>{value}</p>
-      <p className={`mt-0.5 text-xs font-medium ${highlight ? 'text-amber-100' : 'text-slate-200'}`}>{label}</p>
-    </div>
-  )
-}
-
-function sum(rows, key) {
-  return rows.reduce((total, row) => total + Number(row[key] || 0), 0)
 }

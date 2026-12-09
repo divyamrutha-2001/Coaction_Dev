@@ -6,22 +6,16 @@ import {
   postmanCollection,
   specDocument,
   syncCatalog,
-  tryOperation,
-  writeSpec,
 } from './catalog.js'
-import { answerQuestion, requestHelp, starterQuestions } from './assistant.js'
+import { answerQuestion, displayApiName, requestHelp, starterQuestions } from './assistant.js'
+import { buildIntegrationGuide, operationsOf, pickDocuments } from './integrationGuide.js'
+import { assertSpecVisible, recordAudit as recordWorkbenchAudit, visibleApis } from './authz.js'
+import { executableEnvironments } from './tryIt.js'
+import { contractStatus } from './environments.js'
+import { buildFieldIndex, buildWorkflow, describeOperation, flagConfirmationsForReview, latestVersion, listConfirmations, listVersions, recordVersion, saveConfirmation, withdrawConfirmation } from './workflows.js'
 
 const RANGE_DAYS = { '7d': 7, '30d': 30, '90d': 90 }
 const SELF_BASE_URL = process.env.API_TEST_REAL_BASE_URL || `http://127.0.0.1:${Number(process.env.PORT || 8787)}`
-
-// Sandbox runs against this server; other environments need a configured gateway URL.
-export const ENVIRONMENTS = ['Sandbox', 'Dev', 'QA', 'Production']
-
-function baseUrlFor(environment) {
-  if (environment === 'Sandbox') return SELF_BASE_URL
-  const key = `API_TEST_${String(environment).toUpperCase()}_BASE_URL`
-  return process.env[key] || null
-}
 
 // This database has no access-control tables, so approvals live in memory for the session.
 const accessStore = {
@@ -166,105 +160,204 @@ function findGaps(chain) {
   return gaps
 }
 
-// Runs a Try It request against this server's real endpoint and records it in api_call_logs.
-function makeExecutor(query, userEmail, environment) {
-  return async ({ specId, name, method, path, pathParams, body }) => {
-    const startedAt = Date.now()
-    const hasBody = body != null && !['GET', 'HEAD'].includes(method)
-    const baseUrl = baseUrlFor(environment)
-    let status = 0
-    let ok = false
-    let parsed = null
-    let errorMessage = null
-
-    if (!baseUrl) {
-      status = 503
-      parsed = {
-        error: 'ENVIRONMENT_NOT_CONFIGURED',
-        message: `No gateway URL is configured for ${environment}. Set API_TEST_${String(environment).toUpperCase()}_BASE_URL to call it.`,
-      }
-      errorMessage = parsed.message
-    } else {
-      try {
-        const response = await fetch(`${baseUrl}${path}`, {
-          method,
-          headers: {
-            accept: 'application/json',
-            ...(hasBody ? { 'content-type': 'application/json' } : {}),
-            'x-consumer-app': 'DeveloperWorkbench',
-          },
-          body: hasBody ? JSON.stringify(body) : undefined,
-        })
-        status = response.status
-        ok = response.ok
-        const text = await response.text()
-        try {
-          parsed = text ? JSON.parse(text) : null
-        } catch {
-          parsed = text
-        }
-        if (!ok) errorMessage = parsed?.message || `Request failed with ${status}`
-      } catch (error) {
-        status = 502
-        parsed = { error: 'UPSTREAM_UNAVAILABLE', message: 'The workbench API did not respond.' }
-        errorMessage = error.message
-      }
-    }
-
-    try {
-      await query(
-        `
-        INSERT INTO api_call_logs (
-          api_id, api_name, method, path, environment, source, user_email,
-          status_code, duration_ms, request_body, response_body, error_message, called_at
-        ) VALUES (
-          (SELECT id FROM apis WHERE name = $1 LIMIT 1), $1, $2, $3, $4, $5, $6,
-          $7, $8, $9::jsonb, $10::jsonb, $11, $12
-        )
-        `,
-        [
-          name,
-          method,
-          path,
-          environment,
-          'portal-try-it',
-          userEmail,
-          status,
-          Date.now() - startedAt,
-          JSON.stringify({ specId, pathParams, body }),
-          JSON.stringify(parsed),
-          errorMessage,
-          new Date().toISOString(),
-        ],
-      )
-    } catch (logError) {
-      console.error('Failed to log Try It call:', logError.message)
-    }
-
-    return { status, ok, body: parsed }
+export function registerUiRoutes(app, { query, evidence = null }) {
+  // External callers never receive repository metadata, and see the last approved contract while a change awaits review.
+  const scopedApis = async (req) => {
+    const external = req.principal?.level === 'external'
+    const visible = await visibleApis(query, req.principal, await listCatalogApis())
+    const runnable = await executableEnvironments(query, req.principal, visible)
+    const execution = (item) => ({ contract: contractStatus(item), tryEnvironments: runnable.get(item.id) || [], tryable: runnable.has(item.id) })
+    return visible.map(({ externalVariant, ...item }) => {
+      if (!external || !item.discovery) return { ...item, ...execution(item) }
+      // A generated draft is only ever shown externally as its approved snapshot.
+      if (item.discovery.kind === 'draft' && !externalVariant) return null
+      const { discovery, ...rest } = externalVariant ? { ...externalVariant, discovery: null } : item
+      return { ...rest, ...execution(item) }
+    }).filter(Boolean)
   }
-}
 
-export function registerUiRoutes(app, { query }) {
-  app.get('/api/apis', async (_req, res, next) => {
+  app.get('/api/apis', async (req, res, next) => {
     try {
-      res.json(await listCatalogApis())
+      res.json(await scopedApis(req))
     } catch (error) {
       next(error)
     }
   })
 
-  app.post('/api/apis', async (req, res, next) => {
+  // The assistant only ever receives APIs from scopedApis, so every lookup below is already authorized for the caller.
+  async function assistantSpec(req, item) {
+    const external = req.principal?.level === 'external'
     try {
-      res.status(201).json(await writeSpec(req.body || {}))
+      if (!external && item.discovery?.kind === 'draft') {
+        if (!item.discovery.generated?.valid) return null
+        const { rows } = await query('SELECT generated_spec FROM discovered_apis WHERE id = $1', [item.id])
+        return rows[0]?.generated_spec ? { spec: rows[0].generated_spec, origin: 'generated' } : null
+      }
+      const spec = await specDocument(item.id, { external })
+      return { spec, origin: external && item.contract === 'reviewed' ? 'approved' : 'official' }
+    } catch {
+      return null
+    }
+  }
+
+  // Internal callers only; base URLs and validation details are deliberately not selected.
+  async function assistantEnvironments(req, item) {
+    if (req.principal?.level === 'external') return null
+    const { rows } = await query(
+      'SELECT id, name, tier, verification_status, approved, enabled, external_allowed FROM api_environments WHERE spec_id = $1 ORDER BY tier, name',
+      [item.id],
+    )
+    return rows
+  }
+
+  // Integration guide: verified facts only. Repository documents (internal callers only) are read at their synced commit and
+  // cached by commit, so the guide always reflects the latest successful synchronization.
+  const documentCache = new Map()
+  async function guideDocuments(item) {
+    if (!evidence || !item.discovery) return { documents: [], requestSamples: [] }
+    const row = await evidence.loadRow(item.id).catch(() => null)
+    if (!row) return { documents: [], requestSamples: [] }
+    const read = async (entry) => {
+      const key = `${item.id}|${entry.path}|${entry.commit}`
+      if (!documentCache.has(key)) {
+        if (documentCache.size > 300) documentCache.delete(documentCache.keys().next().value)
+        documentCache.set(key, evidence.readFile(row, entry.path).catch(() => null))
+      }
+      return documentCache.get(key)
+    }
+    const documents = (await Promise.all(pickDocuments(row.evidence?.documents || []).map(read))).filter((doc) => doc?.content)
+    const samples = row.evidence?.samples || []
+    const requestSamples = []
+    for (const request of (row.evidence?.requests || []).filter((entry) => entry.bodyFile && samples.some((sample) => sample.path === entry.bodyFile))) {
+      const file = await read(samples.find((sample) => sample.path === request.bodyFile))
+      try {
+        if (file?.content) requestSamples.push({ method: request.method, path: request.path, body: JSON.parse(file.content), document: file.path, commit: String(file.commit || '').slice(0, 7) })
+      } catch { /* not JSON: no example */ }
+    }
+    return { documents: documents.map((doc) => ({ ...doc, commit: String(doc.commit || '').slice(0, 7) })), requestSamples }
+  }
+
+  app.get('/api/apis/:specId/integration-guide', async (req, res, next) => {
+    try {
+      const { guide, definition } = await workflowFor(req.principal, String(req.params.specId))
+      res.setHeader('Cache-Control', 'no-store')
+      res.json({ ...guide, definition })
     } catch (error) {
       next(error)
     }
   })
 
-  app.get('/api/assistant/starters', async (_req, res, next) => {
+  // ---- Workflow service: one definition per API and caller, shared by every phase (guide, walkthrough, tutorial,
+  // assistant, guided execution). External callers never get repository documents, inferred suggestions or confirmers.
+  let fieldIndexCache = null
+  async function fieldIndexFor(apis) {
+    if (fieldIndexCache && fieldIndexCache.expires > Date.now()) return fieldIndexCache.value
+    const value = (async () => {
+      const drafts = apis.filter((item) => item.discovery?.kind === 'draft' && item.discovery.generated?.valid).map((item) => item.id)
+      const generated = drafts.length ? (await query('SELECT id, generated_spec FROM discovered_apis WHERE id = ANY($1::text[])', [drafts])).rows : []
+      const entries = generated.map((row) => ({ apiId: row.id, spec: row.generated_spec }))
+      for (const item of apis.filter((entry) => entry.discovery?.kind !== 'draft')) {
+        entries.push({ apiId: item.id, spec: await specDocument(item.id, { external: false }).catch(() => null) })
+      }
+      return buildFieldIndex(entries)
+    })()
+    fieldIndexCache = { value, expires: Date.now() + 5 * 60 * 1000 }
+    return value.catch((error) => { fieldIndexCache = null; throw error })
+  }
+
+  async function workflowFor(principal, specId, { record = true } = {}) {
+    const req = { principal }
+    const apis = await scopedApis(req)
+    const item = apis.find((entry) => entry.id === specId)
+    if (!item) throw Object.assign(new Error('API not found.'), { status: 404, expose: true })
+    const external = principal?.level === 'external'
+    const specInfo = await assistantSpec(req, item)
+    const { documents, requestSamples } = external ? { documents: [], requestSamples: [] } : await guideDocuments(item)
+    const guide = buildIntegrationGuide({ item, spec: specInfo?.spec || null, origin: specInfo?.origin || null, apis, documents, requestSamples, external })
+    const confirmations = await listConfirmations(query, item.id)
+    const issuer = guide.authentication.tokenIssuer
+    const relatedIds = new Set([...confirmations.map((entry) => entry.related_spec_id), issuer.api?.id, ...(issuer.mentions || []).flatMap((mention) => [mention.api?.id, mention.candidate?.id])].filter(Boolean))
+    const related = new Map()
+    for (const id of relatedIds) {
+      const entry = apis.find((api) => api.id === id)
+      if (!entry) continue
+      related.set(id, id === item.id ? specInfo?.spec || null : (await assistantSpec(req, entry))?.spec || null)
+    }
+    const fieldIndex = external ? null : await fieldIndexFor(apis).catch(() => null)
+    const definition = buildWorkflow({ guide, item, spec: specInfo?.spec || null, apis, confirmations, related, requestSamples, fieldIndex, external })
+    // Versions are kept for the internal view only; external callers see the version number, never other versions.
+    const version = !external && record ? await recordVersion(query, definition) : await latestVersion(query, item.id).then((row) => row && { version: row.version, createdAt: row.created_at, breaking: row.breaking })
+    if (version?.created) await flagConfirmationsForReview(query, definition)
+    definition.version = version?.version || null
+    definition.updatedAt = version?.createdAt || null
+    definition.breakingChange = Boolean(version?.breaking)
+    return { guide, definition, item, apis, spec: specInfo?.spec || null }
+  }
+
+  const notFound = () => Object.assign(new Error('API not found.'), { status: 404, expose: true })
+
+  // Operations of a visible API, for the confirm-dependency form (configurators and administrators).
+  app.get('/api/apis/:specId/workflow/operations', async (req, res, next) => {
     try {
-      res.json({ starters: starterQuestions(await listCatalogApis()) })
+      const apis = await scopedApis(req)
+      const target = apis.find((entry) => entry.id === String(req.query.api || req.params.specId))
+      if (!target || !apis.some((entry) => entry.id === String(req.params.specId))) throw notFound()
+      const spec = (await assistantSpec(req, target))?.spec || null
+      const operations = spec ? operationsOf(spec).map((op) => describeOperation(spec, op)).map(({ key, method, path, summary, secured, inputs, outputs, diagnostic }) => ({ key, method, path, summary, secured, diagnostic, inputs, outputs })) : []
+      res.json({ apiId: target.id, name: displayApiName(target.name), operations })
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  app.post('/api/apis/:specId/workflow/confirmations', async (req, res, next) => {
+    try {
+      const specId = String(req.params.specId)
+      const apis = await scopedApis(req)
+      const item = apis.find((entry) => entry.id === specId)
+      if (!item) throw notFound()
+      const body = req.body || {}
+      const relatedItem = body.relatedSpecId ? apis.find((entry) => entry.id === String(body.relatedSpecId)) : null
+      const relatedSpec = relatedItem ? (await assistantSpec(req, relatedItem))?.spec || null : null
+      const callSpec = (await assistantSpec(req, item))?.spec || null
+      const saved = await saveConfirmation(query, { specId, body, actor: req.principal.email, callSpec, relatedSpec, visibleIds: new Set(apis.map((entry) => entry.id)) })
+      await recordWorkbenchAudit(query, { actor: req.principal.email, action: 'WORKFLOW_DEPENDENCY_CONFIRMED', targetType: 'api', targetId: specId, details: { specId, kind: saved.confirmation.kind, relatedSpecId: saved.confirmation.related_spec_id, operation: saved.confirmation.related_method ? `${saved.confirmation.related_method} ${saved.confirmation.related_path}` : null, superseded: saved.superseded } }).catch(() => {})
+      const { definition } = await workflowFor(req.principal, specId)
+      res.status(201).json({ confirmation: { id: saved.confirmation.id, kind: saved.confirmation.kind }, definition })
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  app.delete('/api/apis/:specId/workflow/confirmations/:id', async (req, res, next) => {
+    try {
+      const specId = String(req.params.specId)
+      if (!(await scopedApis(req)).some((entry) => entry.id === specId)) throw notFound()
+      await withdrawConfirmation(query, { specId, id: Number(req.params.id), actor: req.principal.email })
+      await recordWorkbenchAudit(query, { actor: req.principal.email, action: 'WORKFLOW_DEPENDENCY_WITHDRAWN', targetType: 'api', targetId: specId, details: { specId, confirmationId: Number(req.params.id) } }).catch(() => {})
+      const { definition } = await workflowFor(req.principal, specId)
+      res.json({ definition })
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  app.get('/api/apis/:specId/workflow/versions', async (req, res, next) => {
+    try {
+      const specId = String(req.params.specId)
+      if (!(await scopedApis(req)).some((entry) => entry.id === specId)) throw notFound()
+      res.json(await listVersions(query, specId))
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  app.get('/api/assistant/starters', async (req, res, next) => {
+    try {
+      const apis = await scopedApis(req)
+      const focused = req.query.specId ? apis.find((item) => item.id === String(req.query.specId)) || null : null
+      const tab = focused ? String(req.query.tab || '') : ''
+      res.json({ starters: starterQuestions(apis, focused, { tab }), context: focused ? { specId: focused.id, name: displayApiName(focused.name) } : null, total: apis.length })
     } catch (error) {
       next(error)
     }
@@ -273,8 +366,16 @@ export function registerUiRoutes(app, { query }) {
   app.post('/api/assistant', async (req, res, next) => {
     try {
       const { question, context } = req.body || {}
-      const apis = await listCatalogApis()
-      res.json(await answerQuestion({ question, context }, { apis, baseUrl: SELF_BASE_URL }))
+      const apis = await scopedApis(req)
+      res.json(await answerQuestion({ question, context }, {
+        apis,
+        baseUrl: SELF_BASE_URL,
+        level: req.principal?.level,
+        loadSpec: (item) => assistantSpec(req, item),
+        loadEnvironments: (item) => assistantEnvironments(req, item),
+        // The caller's own workflow definition (same authorization as the guide); never recorded as a new version here.
+        loadWorkflow: (item) => workflowFor(req.principal, item.id, { record: false }).then((result) => result.definition),
+      }))
     } catch (error) {
       next(error)
     }
@@ -282,16 +383,16 @@ export function registerUiRoutes(app, { query }) {
 
   app.post('/api/assistant/request-help', async (req, res, next) => {
     try {
-      const apis = await listCatalogApis()
+      const apis = await scopedApis(req)
       res.json(requestHelp(req.body || {}, { apis, baseUrl: SELF_BASE_URL }))
     } catch (error) {
       next(error)
     }
   })
 
-  app.get('/api/tags', async (_req, res, next) => {
+  app.get('/api/tags', async (req, res, next) => {
     try {
-      res.json(listCatalogTags(await listCatalogApis()))
+      res.json(listCatalogTags(await scopedApis(req)))
     } catch (error) {
       next(error)
     }
@@ -313,50 +414,6 @@ export function registerUiRoutes(app, { query }) {
     }
   })
 
-  app.post('/api/catalog/try', async (req, res, next) => {
-    try {
-      const userEmail = String(req.body?.userEmail || 'divya.m@coactionspecialty.com')
-      const environment = ENVIRONMENTS.includes(req.body?.environment) ? req.body.environment : 'Sandbox'
-      res.json(await tryOperation(req.body || {}, { execute: makeExecutor(query, userEmail, environment) }))
-    } catch (error) {
-      next(error)
-    }
-  })
-
-  app.get('/api/environments', (_req, res) => {
-    res.json(ENVIRONMENTS.map((name) => ({ name, configured: Boolean(baseUrlFor(name)) })))
-  })
-
-  app.get('/api/runs', async (req, res, next) => {
-    try {
-      const apiName = req.query.api ? String(req.query.api) : null
-      const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 10, 1), 50)
-      const result = await query(
-        `
-        SELECT id, api_name, method, path, status_code, duration_ms, environment, user_email, called_at
-        FROM api_call_logs
-        WHERE ($1::text IS NULL OR api_name = $1)
-        ORDER BY id DESC
-        LIMIT $2
-        `,
-        [apiName, limit],
-      )
-      res.json(result.rows.map((row) => ({
-        id: row.id,
-        apiName: row.api_name,
-        method: row.method,
-        path: row.path,
-        status: row.status_code,
-        durationMs: row.duration_ms,
-        environment: row.environment,
-        user: row.user_email,
-        calledAt: row.called_at,
-      })))
-    } catch (error) {
-      next(error)
-    }
-  })
-
   app.get('/api/catalog/export/postman', async (req, res, next) => {
     try {
       const domain = req.query.domain && req.query.domain !== 'All' ? String(req.query.domain) : null
@@ -364,7 +421,7 @@ export function registerUiRoutes(app, { query }) {
       const items = []
       for (const item of apis) {
         try {
-          const collection = postmanCollection(item.id)
+          const collection = await postmanCollection(item.id)
           items.push(...(collection.item || []))
         } catch {
           // Skip specs that cannot be converted rather than failing the whole export.
@@ -387,29 +444,33 @@ export function registerUiRoutes(app, { query }) {
   app.get('/api/catalog/export/openapi', async (req, res, next) => {
     try {
       const domain = req.query.domain && req.query.domain !== 'All' ? String(req.query.domain) : null
-      const apis = (await listCatalogApis()).filter((item) => !domain || item.domain === domain)
+      const apis = (await listCatalogApis()).filter((item) => (!domain || item.domain === domain) && item.discovery?.official !== false)
+      const specs = []
+      for (const item of apis) specs.push({ id: item.id, name: item.name, domain: item.domain, spec: await specDocument(item.id) })
       res.setHeader('Content-Disposition', 'attachment; filename="coaction-openapi-specs.json"')
       res.json({
         exportedAt: new Date().toISOString(),
         count: apis.length,
-        specs: apis.map((item) => ({ id: item.id, name: item.name, domain: item.domain, spec: specDocument(item.id) })),
+        specs,
       })
     } catch (error) {
       next(error)
     }
   })
 
-  app.get('/api/catalog/:specId/openapi', (req, res, next) => {
+  app.get('/api/catalog/:specId/openapi', async (req, res, next) => {
     try {
-      res.json(specDocument(req.params.specId))
+      await assertSpecVisible(query, req.principal, req.params.specId)
+      res.json(await specDocument(req.params.specId, { external: req.principal?.level === 'external' }))
     } catch (error) {
       next(error)
     }
   })
 
-  app.get('/api/catalog/:specId/postman', (req, res, next) => {
+  app.get('/api/catalog/:specId/postman', async (req, res, next) => {
     try {
-      const collection = postmanCollection(req.params.specId)
+      await assertSpecVisible(query, req.principal, req.params.specId)
+      const collection = await postmanCollection(req.params.specId, { external: req.principal?.level === 'external' })
       res.setHeader('Content-Disposition', `attachment; filename="${req.params.specId}.postman_collection.json"`)
       res.json(collection)
     } catch (error) {
@@ -455,10 +516,14 @@ export function registerUiRoutes(app, { query }) {
       )
 
       const ownerByApiName = new Map(apis.map((api) => [api.name, api.owner]))
+      const domainByApiName = new Map(apis.map((api) => [api.name, api.domain]))
       const ownerTotals = new Map()
+      const domainTotals = new Map()
       for (const row of callsByApi.rows) {
         const owner = ownerByApiName.get(row.api_name) || 'Unassigned'
         ownerTotals.set(owner, (ownerTotals.get(owner) || 0) + row.calls)
+        const domain = domainByApiName.get(row.api_name) || 'Uncategorized'
+        domainTotals.set(domain, (domainTotals.get(domain) || 0) + row.calls)
       }
 
       const lifecycleTotals = new Map()
@@ -478,6 +543,10 @@ export function registerUiRoutes(app, { query }) {
           .map(([owner, calls]) => ({ owner, calls }))
           .sort((a, b) => b.calls - a.calls)
           .slice(0, 4),
+        topDomains: [...domainTotals.entries()]
+          .map(([domain, calls]) => ({ domain, calls }))
+          .sort((a, b) => b.calls - a.calls)
+          .slice(0, 6),
         lifecycle: [...lifecycleTotals.entries()]
           .map(([lifecycle, count]) => ({ lifecycle, count }))
           .sort((a, b) => a.lifecycle.localeCompare(b.lifecycle)),
@@ -558,19 +627,24 @@ export function registerUiRoutes(app, { query }) {
     }
   })
 
-  app.get('/api/access', (_req, res) => {
-    res.json({
-      summary: {
-        activeUsers: accessStore.users.filter((user) => user.status === 'Active').length,
-        pendingRequests: accessStore.requests.filter((item) => item.status === 'Pending').length,
-        privilegedUsers: accessStore.users.filter((user) => user.role === 'Admin' || user.role === 'API Owner').length,
-        expiringAccess: accessStore.users.filter((user) => user.expires !== 'None').length,
-      },
-      users: accessStore.users,
-      requests: accessStore.requests,
-      roles: accessStore.roles,
-      audit: accessStore.audit,
-    })
+  app.get('/api/access', async (_req, res, next) => {
+    try {
+      const pending = await query(`SELECT COUNT(*)::int AS count FROM api_access_requests WHERE status = 'PENDING'`)
+      res.json({
+        summary: {
+          activeUsers: accessStore.users.filter((user) => user.status === 'Active').length,
+          pendingRequests: pending.rows[0].count,
+          privilegedUsers: accessStore.users.filter((user) => user.role === 'Admin' || user.role === 'API Owner').length,
+          expiringAccess: accessStore.users.filter((user) => user.expires !== 'None').length,
+        },
+        users: accessStore.users,
+        requests: accessStore.requests,
+        roles: accessStore.roles,
+        audit: accessStore.audit,
+      })
+    } catch (error) {
+      next(error)
+    }
   })
 
   app.post('/api/access/users/:userKey/status', (req, res) => {
@@ -674,4 +748,29 @@ export function registerUiRoutes(app, { query }) {
       next(error)
     }
   })
+
+  // Called after a successful repository synchronization: re-evaluates affected workflows (the changed APIs and any API
+  // whose confirmed dependencies point at them), stores a new version only when the meaning changed, and flags confirmed
+  // dependencies whose operation disappeared. Runs as an internal system view; nothing is returned to a client.
+  const SYSTEM = { level: 'internal', userId: 0, email: 'system:workflow-sync', orgId: 'coaction', canConfigure: false }
+  async function refreshWorkflows(specIds = []) {
+    fieldIndexCache = null
+    const ids = new Set(specIds)
+    if (ids.size) {
+      const { rows } = await query(`SELECT DISTINCT spec_id FROM api_workflow_confirmations WHERE related_spec_id = ANY($1::text[]) AND status <> 'withdrawn'`, [[...ids]])
+      for (const row of rows) ids.add(row.spec_id)
+    }
+    const results = []
+    for (const id of ids) {
+      try {
+        const { definition } = await workflowFor(SYSTEM, id)
+        results.push({ specId: id, version: definition.version, status: definition.status, executable: definition.executable })
+      } catch (error) {
+        results.push({ specId: id, error: error.message })
+      }
+    }
+    return results
+  }
+
+  return { workflowFor, refreshWorkflows }
 }

@@ -209,3 +209,36 @@ main :is(article, section, div):where([class*="rounded-lg"]):where([class*="bord
     transform: none;
   }
 }
+
+/* Integration workflow: a value travelling along a dependency arrow (walkthrough and animated tutorial). */
+.wf-travel {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .wf-travel {
+    animation: wf-travel 1.8s ease-in-out infinite;
+  }
+
+  .wf-enter {
+    animation: wf-enter 420ms ease-out both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wf-travel {
+    opacity: 1;
+  }
+}
+
+@keyframes wf-travel {
+  0% { transform: translateX(-60%); opacity: 0; }
+  20% { opacity: 1; }
+  80% { opacity: 1; }
+  100% { transform: translateX(60%); opacity: 0; }
+}
+
+@keyframes wf-enter {
+  from { transform: translateY(6px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}

@@ -147,12 +147,12 @@ export function EmptyState({ title, description, action }) {
   )
 }
 
-export function SearchField({ id, label, value, onChange, placeholder }) {
+export function SearchField({ id, label, value, onChange, placeholder, hideLabel = false }) {
   const generated = useId()
   const fieldId = id || generated
   return (
     <div className="min-w-0 flex-1">
-      <label htmlFor={fieldId} className="mb-1 block text-xs font-semibold text-ink-muted">{label}</label>
+      <label htmlFor={fieldId} className={hideLabel ? 'sr-only' : 'mb-1 block text-xs font-semibold text-ink-muted'}>{label}</label>
       <div className="relative">
         <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" aria-hidden="true" />
         <input
@@ -222,12 +222,14 @@ export function DataTable({ columns, rows, getRowKey, empty, minWidth = '640px' 
   )
 }
 
-export function CodeBlock({ title, value, empty = 'Nothing to show.' }) {
+export function CodeBlock({ title, value, empty = 'Nothing to show.', actions }) {
   const text = value == null || value === '' ? '' : typeof value === 'string' ? value : JSON.stringify(value, null, 2)
   return (
     <div className="min-w-0">
       <div className="mb-2 flex items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">{title}</h3>
+        <div className="flex items-center gap-1.5">
+        {actions}
         <button
           type="button"
           disabled={!text}
@@ -236,6 +238,7 @@ export function CodeBlock({ title, value, empty = 'Nothing to show.' }) {
         >
           Copy
         </button>
+        </div>
       </div>
       <pre className="max-h-80 overflow-auto rounded-lg bg-graphite p-3 text-xs text-slate-100">{text || empty}</pre>
     </div>

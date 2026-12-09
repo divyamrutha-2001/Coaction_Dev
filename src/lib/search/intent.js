@@ -2,24 +2,22 @@
 // Turns a raw query into a ranked list of jump actions so every search resolves
 // to a destination. Pure and synchronous — the only async piece (the grounded
 // answer card) stays in the component.
+import { displayApiName } from '../apiName.js'
 
 // Pages the search can route to, with the words that should surface them.
 export const PAGE_TARGETS = [
   { route: '/', label: 'Dashboard', keywords: ['dashboard', 'home', 'overview', 'control tower'] },
   { route: '/api-library', label: 'API Library', keywords: ['api library', 'library', 'catalog', 'browse apis', 'all apis'] },
-  { route: '/sandbox', label: 'Sandbox', keywords: ['sandbox', 'try it', 'request builder', 'run request'] },
   { route: '/tags', label: 'Context Tags', keywords: ['tags', 'context tags', 'taxonomy', 'domains', 'categories'] },
   { route: '/usage', label: 'Usage & KPIs', keywords: ['usage', 'kpi', 'kpis', 'metrics', 'traffic', 'volume', 'consumers', 'adoption', 'analytics', 'calling', 'callers'] },
   { route: '/trace', label: 'Policy Trace', keywords: ['trace', 'policy trace', 'lineage', 'journey', 'timeline'] },
   { route: '/settings', label: 'Configuration', keywords: ['settings', 'configuration', 'config', 'configure', 'environments', 'connection', 'preferences'] },
-  { route: '/upload', label: 'Upload API', keywords: ['upload', 'publish', 'onboard', 'register api', 'add api', 'new api', 'import spec'] },
   { route: '/access', label: 'Access', keywords: ['access', 'permission', 'permissions', 'who can', 'entitlement', 'entitlements', 'roles'] },
 ]
 
 const ID_RE = /\b(PK\d{4,}|(?:POL|SUB|QTE|CLM|ACC)-[A-Z0-9-]+)\b/i
 const ID_EXACT_RE = /^(PK\d{4,}|(?:POL|SUB|QTE|CLM|ACC)-[A-Z0-9-]+)$/i
 const PATH_EXACT_RE = /^\/[a-z0-9/{}._-]+$/i
-const TEST_VERBS = /\b(test|try|run|call|execute|invoke|hit|send)\b/i
 
 function normPath(value) {
   return String(value || '').toLowerCase().replace(/\{[^}]+\}/g, '{}').replace(/\/+$/, '')
@@ -43,8 +41,8 @@ function findApiByPath(apis, target) {
 }
 
 function scoreApi(item, lower, tokens) {
-  const name = String(item.name || '').toLowerCase()
-  const hay = `${item.name} ${item.endpoint} ${item.owner} ${item.domain}`.toLowerCase()
+  const name = displayApiName(item.name).toLowerCase()
+  const hay = `${item.name} ${name} ${item.endpoint} ${item.owner} ${item.domain}`.toLowerCase()
   let score = 0
   if (name === lower) score += 50
   else if (name.startsWith(lower)) score += 28
@@ -76,7 +74,6 @@ export function resolveIntent(rawQuery, { apis = [] } = {}) {
 
   const lower = query.toLowerCase()
   const tokens = lower.split(/\s+/).filter(Boolean)
-  const wantsTest = TEST_VERBS.test(lower)
   const candidates = []
 
   // Object ID -> Policy Trace.
@@ -93,15 +90,15 @@ export function resolveIntent(rawQuery, { apis = [] } = {}) {
     })
   }
 
-  // Endpoint path -> Sandbox for the matched spec.
+  // Endpoint path -> the matched API in the Library.
   const pathApi = findApiByPath(apis, pathToken(query))
   if (pathApi) {
     candidates.push({
-      kind: 'sandbox',
-      route: `/sandbox?api=${encodeURIComponent(pathApi.id)}`,
-      label: `Test ${pathApi.name} in the Sandbox`,
+      kind: 'library',
+      route: `/api-library?api=${encodeURIComponent(pathApi.id)}`,
+      label: displayApiName(pathApi.name),
       sublabel: String(pathApi.endpoint || ''),
-      badge: 'Sandbox',
+      badge: 'API',
       score: PATH_EXACT_RE.test(query) ? 98 : 86,
     })
   }
@@ -113,23 +110,32 @@ export function resolveIntent(rawQuery, { apis = [] } = {}) {
     .sort((a, b) => b.score - a.score)
     .slice(0, 4)
   for (const { item, score } of scored) {
-    if (wantsTest) {
-      candidates.push({
-        kind: 'sandbox',
-        route: `/sandbox?api=${encodeURIComponent(item.id)}`,
-        label: `Test ${item.name} in the Sandbox`,
-        sublabel: String(item.endpoint || ''),
-        badge: 'Sandbox',
-        score: 60 + score,
-      })
-    }
     candidates.push({
       kind: 'library',
-      route: `/api-library?q=${encodeURIComponent(item.name)}`,
-      label: item.name,
+      route: `/api-library?api=${encodeURIComponent(item.id)}`,
+      label: displayApiName(item.name),
       sublabel: String(item.endpoint || ''),
       badge: 'API',
       score: 45 + score,
+    })
+  }
+
+  // Categories (API domains) -> the Library filtered to that domain.
+  const domainCounts = new Map()
+  for (const item of apis) if (item.domain) domainCounts.set(item.domain, (domainCounts.get(item.domain) || 0) + 1)
+  for (const [domain, count] of domainCounts) {
+    const name = domain.toLowerCase()
+    const words = name.split(/[^a-z0-9]+/).filter((word) => word.length > 2 && !['and', 'the', 'management', 'services'].includes(word))
+    const score = name === lower ? 95 : name.startsWith(lower) && lower.length >= 3 ? 80
+      : tokens.some((token) => token.length >= 3 && words.some((word) => word.startsWith(token) || token.startsWith(word))) ? 62 : 0
+    if (!score) continue
+    candidates.push({
+      kind: 'category',
+      route: `/api-library?domain=${encodeURIComponent(domain)}`,
+      label: domain,
+      sublabel: `${count} ${count === 1 ? 'API' : 'APIs'}`,
+      badge: 'Category',
+      score,
     })
   }
 
@@ -169,7 +175,7 @@ export function resolveIntent(rawQuery, { apis = [] } = {}) {
   } else if (PATH_EXACT_RE.test(query)) {
     const target = normPath(query)
     const hit = apis.find((item) => endpointPath(item) === target)
-    if (hit) exact = { route: `/sandbox?api=${encodeURIComponent(hit.id)}`, kind: 'sandbox' }
+    if (hit) exact = { route: `/api-library?api=${encodeURIComponent(hit.id)}`, kind: 'library' }
   } else {
     const page = PAGE_TARGETS.find((target) => target.keywords.some((kw) => lower === kw))
     if (page) exact = { route: page.route, kind: 'page' }

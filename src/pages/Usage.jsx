@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Activity, CircleAlert, Download, Gauge, Users } from 'lucide-react'
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api, formatNumber } from '../api/client.js'
+import { displayApiName } from '../lib/apiName.js'
 import { DataTable, EmptyState, ErrorState, formatWhen, LoadingState, MetricCard, PageHeader, Panel, SearchField, SegmentedControl, StatusBadge, useNarrow } from '../components/ui.jsx'
 
 const ranges = [
@@ -25,12 +26,12 @@ export default function Usage() {
   const narrow = useNarrow()
   const usage = useQuery({ queryKey: ['usage', range], queryFn: () => api.usage(range) })
   const downloads = useQuery({ queryKey: ['downloads'], queryFn: api.downloads })
-  const rows = useMemo(() => (usage.data?.apis || []).filter((item) => item.name.toLowerCase().includes(query.toLowerCase())), [usage.data, query])
+  const rows = useMemo(() => (usage.data?.apis || []).map((item) => ({ ...item, label: displayApiName(item.name) })).filter((item) => `${item.name} ${item.label}`.toLowerCase().includes(query.toLowerCase())), [usage.data, query])
   if (usage.isLoading) return <LoadingState label="Loading usage" />
   if (usage.isError) return <ErrorState title="Unable to load usage" onRetry={() => usage.refetch()} />
   const totals = usage.data.totals
   const errorRate = totals.calls ? `${((totals.errors / totals.calls) * 100).toFixed(2)}%` : '0%'
-  const chartData = usage.data.apis.slice(0, 8).map((item) => ({ ...item, short: item.name.replace(' API', '') }))
+  const chartData = usage.data.apis.slice(0, 8).map((item) => ({ ...item, short: displayApiName(item.name).replace(' API', '') }))
 
   return (
     <div className="control-tower flex min-w-0 flex-col gap-5">
@@ -80,7 +81,7 @@ export default function Usage() {
               <article key={row.name} className="rounded-md border border-line p-3 text-sm">
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <h3 className="font-semibold">{row.name}</h3>
+                    <h3 className="font-semibold">{row.label}</h3>
                     <p className="text-xs text-ink-muted">{row.owner} · {row.type}</p>
                   </div>
                   <StatusBadge>{row.lifecycle}</StatusBadge>
@@ -94,7 +95,7 @@ export default function Usage() {
             rows={rows}
             getRowKey={(row) => row.name}
             columns={[
-              { key: 'name', header: 'API', render: (row) => <div><div className="font-semibold">{row.name}</div><div className="text-xs text-ink-muted">{row.owner} · {row.type}</div></div> },
+              { key: 'name', header: 'API', render: (row) => <div><div className="font-semibold">{row.label}</div><div className="text-xs text-ink-muted">{row.owner} · {row.type}</div></div> },
               { key: 'calls', header: 'Calls', render: (row) => formatNumber(row.calls) },
               { key: 'errors', header: 'Errors', render: (row) => formatNumber(row.errors) },
               { key: 'latency', header: 'Latency', render: (row) => `${row.latency} ms` },

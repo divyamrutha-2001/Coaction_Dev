@@ -1,8 +1,10 @@
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { promisify } from 'node:util'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { nextRunAt } from './azureDevOps.js'
 
 const execFileAsync = promisify(execFile)
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -84,31 +86,54 @@ export async function syncCatalog() {
     throw error
   }
   await git(['pull', '--ff-only'])
+  invalidateHistory()
   const source = await catalogSource()
   return { ...source, pulled: true, message: 'Catalog updated from git.' }
 }
 
-function fieldsFromSchema(schema, section, prefix = '') {
+function fieldsFromSchema(schema, section, prefix = '', placeholders = true) {
   if (!schema || schema.type !== 'object' || !schema.properties) return []
   const required = new Set(schema.required || [])
   return Object.entries(schema.properties).flatMap(([name, child]) => {
     const fieldName = prefix ? `${prefix}.${name}` : name
     const current = {
       name: fieldName,
-      type: child.type || 'string',
+      type: child.type || (placeholders ? 'string' : child.enum ? 'enum' : 'unspecified'),
       required: section === 'request' ? required.has(name) : true,
-      description: child.description || `Value for ${name}.`,
+      description: child.description || (placeholders ? `Value for ${name}.` : ''),
       example: child.example == null ? '' : typeof child.example === 'string' ? child.example : JSON.stringify(child.example),
     }
-    if (child.type === 'object') return [current, ...fieldsFromSchema(child, section, fieldName)]
+    if (child.type === 'object') return [current, ...fieldsFromSchema(child, section, fieldName, placeholders)]
     if (child.type === 'array' && child.items?.type === 'object') {
-      return [current, ...fieldsFromSchema(child.items, section, `${fieldName}[]`)]
+      return [current, ...fieldsFromSchema(child.items, section, `${fieldName}[]`, placeholders)]
     }
     return [current]
   })
 }
 
-function shapeSpec(fileName, spec, history) {
+// Inlines local component refs and flattens allOf so the Schema tab can list fields (cycle-safe).
+function inlineSchemas(spec, node, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 8) return node
+  if (Array.isArray(node)) return node.map((item) => inlineSchemas(spec, item, depth))
+  if (typeof node.$ref === 'string' && node.$ref.startsWith('#/components/schemas/')) {
+    const target = spec.components?.schemas?.[node.$ref.split('/').pop()]
+    return target ? inlineSchemas(spec, target, depth + 1) : node
+  }
+  if (Array.isArray(node.allOf)) {
+    const parts = node.allOf.map((part) => inlineSchemas(spec, part, depth + 1))
+    const merged = { type: 'object', properties: {}, required: [] }
+    for (const part of parts) {
+      Object.assign(merged.properties, part?.properties || {})
+      merged.required.push(...(part?.required || []))
+      if (!part?.properties && part?.type) Object.assign(merged, part)
+    }
+    const { allOf, ...rest } = node
+    return { ...merged, ...inlineSchemas(spec, rest, depth), properties: merged.properties, required: merged.required }
+  }
+  return Object.fromEntries(Object.entries(node).map(([key, value]) => [key, inlineSchemas(spec, value, depth)]))
+}
+
+function shapeSpec(fileName, spec, history, { placeholders = true } = {}) {
   const pathName = Object.keys(spec.paths || {})[0]
   const method = Object.keys(spec.paths?.[pathName] || {})[0]
   const operation = spec.paths?.[pathName]?.[method]
@@ -148,8 +173,8 @@ function shapeSpec(fileName, spec, history) {
         description: item.description || '',
         example: item.schema?.example || '',
       })),
-      request: fieldsFromSchema(requestSchema, 'request'),
-      response: fieldsFromSchema(responseSchema, 'response'),
+      request: fieldsFromSchema(requestSchema, 'request', '', placeholders),
+      response: fieldsFromSchema(responseSchema, 'response', '', placeholders),
     },
     parameters: (operation.parameters || []).map((item) => ({
       name: item.name,
@@ -164,7 +189,23 @@ function shapeSpec(fileName, spec, history) {
   }
 }
 
-async function historyFor(fileName) {
+// `git log` per spec is slow on large or synced folders and was re-run on every catalog read; history only changes
+// when the catalog repo changes, so it is cached briefly and cleared on sync/write.
+const HISTORY_TTL_MS = 5 * 60 * 1000
+const historyCache = new Map()
+export function invalidateHistory() {
+  historyCache.clear()
+}
+
+function historyFor(fileName) {
+  const cached = historyCache.get(fileName)
+  if (cached && Date.now() - cached.at < HISTORY_TTL_MS) return cached.value
+  const value = readHistory(fileName)
+  historyCache.set(fileName, { at: Date.now(), value })
+  return value
+}
+
+async function readHistory(fileName) {
   try {
     const log = await git(['log', '-8', '--format=%h%x09%ad%x09%s', '--date=short', '--', `openapi/${fileName}`])
     if (!log) return []
@@ -176,9 +217,6 @@ async function historyFor(fileName) {
         type: 'Git',
         title: rest.join('\t') || 'Spec updated',
         description: `Commit ${commit} changed openapi/${fileName}.`,
-        impact: 'Review the spec diff before testing or sharing this API.',
-        action: 'Open Try It and send the example request.',
-        owner: 'Catalog repo',
       }
     })
   } catch {
@@ -186,18 +224,164 @@ async function historyFor(fileName) {
   }
 }
 
+// Discovered APIs (backend/discovery.js) are stored in the DB; the loader is injected to keep this module DB-free.
+let discoveredLoader = null
+let discoveredCache = null
+const DISCOVERED_TTL_MS = 30000
+
+export function setDiscoveredLoader(loader) {
+  discoveredLoader = loader
+  discoveredCache = null
+}
+
+export function invalidateDiscovered() {
+  discoveredCache = null
+}
+
+async function discoveredRows() {
+  if (!discoveredLoader) return []
+  if (!discoveredCache || Date.now() - discoveredCache.at > DISCOVERED_TTL_MS) {
+    discoveredCache = { at: Date.now(), rows: await discoveredLoader() }
+  }
+  return discoveredCache.rows
+}
+
+const CURATED_FIELDS = ['name', 'desc', 'domain', 'owner', 'tags', 'lifecycle', 'version']
+
+export const specHash = (spec) => createHash('sha256').update(JSON.stringify(spec ?? null)).digest('hex')
+
+const SOURCE_REF = /\s*\([^()]*(?:\/src\/|\.csproj|\.cs\b)[^()]*\)|\s*(?:\/[\w.-]+)+\.(?:cs|csproj)(?::\d+)?/g
+
+// External copy of a generated spec: drops vendor extensions (x-source, x-generated-from, ...) and repository file references.
+export function externalSpec(node) {
+  if (Array.isArray(node)) return node.map(externalSpec)
+  if (node && typeof node === 'object') {
+    return Object.fromEntries(Object.entries(node).filter(([key]) => !key.startsWith('x-')).map(([key, value]) => [key, externalSpec(value)]))
+  }
+  return typeof node === 'string' ? node.replace(SOURCE_REF, '').trim() : node
+}
+
+function shapeDiscovered(row) {
+  const evidence = row.evidence || {}
+  const toChange = (entry) => ({
+    date: String(entry.date || '').slice(0, 10),
+    version: String(entry.commit || '').slice(0, 7),
+    type: 'Discovery',
+    title: entry.title,
+    description: entry.description,
+    changeType: entry.changeType || null,
+    details: entry.details || [],
+  })
+  const changelog = (row.history || []).map(toChange)
+  const pendingReview = row.review?.status === 'pending' ? row.review : null
+  const approval = row.kind === 'draft' ? row.curated?.externalApproval || null : null
+  const readme = evidence.readme?.excerpt || ''
+  const discovery = {
+    kind: row.kind,
+    official: row.kind === 'spec',
+    sourceName: row.source_name,
+    repository: row.repository,
+    branch: row.branch,
+    commit: row.commit_id,
+    projectPath: row.project_path,
+    specPath: row.spec_path,
+    discoveredAt: row.discovered_at,
+    firstDiscoveredAt: row.first_discovered_at,
+    project: evidence.project || null,
+    swagger: evidence.swagger || null,
+    readme: evidence.readme || null,
+    endpoints: (evidence.endpoints || []).slice(0, 100),
+    documents: evidence.documents || [],
+    samples: evidence.samples || [],
+    sampleScan: evidence.sampleScan || null,
+    requests: evidence.requests || [],
+    generated: evidence.generated ? { valid: evidence.generated.valid, errors: evidence.generated.errors, operations: evidence.generated.operations, schemas: evidence.generated.schemas, unresolved: evidence.generated.unresolved, generatedAt: evidence.generated.generatedAt, commit: evidence.generated.commit, auth: evidence.generated.auth, lastFailure: evidence.generated.lastFailure || null } : null,
+    sync: { mode: row.sync_mode, status: row.sync_status || null, lastSyncAt: row.sync_finished_at || row.last_discovery_at || null, nextSyncAt: nextRunAt(row) },
+    review: row.review ? { status: row.review.status, detectedAt: row.review.detectedAt, commit: row.review.commit, changes: row.review.changes || [], approvedBy: row.review.approvedBy || null, approvedAt: row.review.approvedAt || null } : null,
+    externalApproval: approval ? { approvedBy: approval.approvedBy, approvedAt: approval.approvedAt, commit: approval.commit, current: approval.specHash === specHash(row.generated_spec) } : null,
+  }
+  let shaped = row.kind === 'spec' && row.spec ? shapeSpec(`${row.id}.openapi.json`, row.spec, changelog) : null
+  if (shaped) {
+    shaped.specFile = null
+    if (!shaped.desc && readme) {
+      shaped.desc = readme
+      discovery.descSource = 'README'
+    }
+  } else {
+    const first = discovery.endpoints[0]
+    const generated = discovery.generated?.valid && row.generated_spec
+      ? shapeSpec(`${row.id}.openapi.json`, { ...row.generated_spec, paths: inlineSchemas(row.generated_spec, row.generated_spec.paths) }, changelog, { placeholders: false })
+      : null
+    shaped = {
+      id: row.id,
+      specFile: null,
+      name: row.name,
+      desc: readme || evidence.swagger?.description || '',
+      endpoint: first ? `${first.method} ${first.path}` : '',
+      method: first?.method || '',
+      path: first?.path || '',
+      domain: 'Uncategorized',
+      type: 'REST',
+      version: evidence.swagger?.version || (evidence.generated?.versions?.length ? evidence.generated.versions.join(', ') : 'Unversioned'),
+      lifecycle: 'Draft',
+      tags: [],
+      owner: 'Unassigned',
+      consumers: 0,
+      sampleRequest: null,
+      sampleResponse: null,
+      responseStatus: null,
+      explanations: {},
+      document: null,
+      schema: generated?.schema || { pathParameters: [], request: [], response: [] },
+      parameters: generated?.parameters || [],
+      servers: [],
+      changelog,
+      createdAt: changelog[changelog.length - 1]?.date || null,
+    }
+    if (shaped.desc) discovery.descSource = readme ? 'README' : 'Swagger configuration'
+  }
+  for (const field of CURATED_FIELDS) {
+    if (row.curated?.[field] != null) shaped[field] = row.curated[field]
+  }
+  // What external clients see while a breaking change waits for review: the last approved contract, no repository metadata.
+  let externalVariant = null
+  if (approval?.spec) {
+    // Approved generated draft: external clients only ever get the pinned snapshot, even after the source changes.
+    const approvedHistory = (row.history || []).filter((entry) => String(entry.date) <= String(approval.approvedAt)).map(toChange)
+    const spec = externalSpec(approval.spec)
+    externalVariant = shapeSpec(`${row.id}.openapi.json`, { ...spec, paths: inlineSchemas(spec, spec.paths) }, approvedHistory, { placeholders: false })
+  } else if (pendingReview?.approvedSpec) {
+    const approvedHistory = (row.history || []).filter((entry) => String(entry.date) < String(pendingReview.detectedAt)).map(toChange)
+    externalVariant = shapeSpec(`${row.id}.openapi.json`, pendingReview.approvedSpec, approvedHistory)
+  }
+  if (externalVariant) {
+    externalVariant.specFile = null
+    for (const field of CURATED_FIELDS) if (row.curated?.[field] != null) externalVariant[field] = row.curated[field]
+  }
+  return { ...shaped, discovery, externalVariant }
+}
+
 export async function listCatalogApis() {
   const dir = specDir()
-  if (!fs.existsSync(dir)) return []
-  const files = fs.readdirSync(dir).filter((name) => name.endsWith('.openapi.json')).sort()
+  const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => name.endsWith('.openapi.json')).sort() : []
+  const histories = await Promise.all(files.map((fileName) => historyFor(fileName)))
   const apis = []
-  for (const fileName of files) {
+  for (const [index, fileName] of files.entries()) {
     const spec = readJson(path.join(dir, fileName))
-    const history = await historyFor(fileName)
-    const shaped = shapeSpec(fileName, spec, history)
+    const shaped = shapeSpec(fileName, spec, histories[index])
     if (shaped) apis.push(shaped)
   }
+  const ids = new Set(apis.map((item) => item.id))
+  for (const row of await discoveredRows()) {
+    if (!ids.has(row.id)) apis.push(shapeDiscovered(row))
+  }
   return apis
+}
+
+export function fileCatalogIds() {
+  const dir = specDir()
+  if (!fs.existsSync(dir)) return []
+  return fs.readdirSync(dir).filter((name) => name.endsWith('.openapi.json')).map((name) => name.replace(/\.openapi\.json$/, ''))
 }
 
 export function listCatalogTags(apis) {
@@ -229,35 +413,38 @@ export function listCatalogTags(apis) {
   }).sort((a, b) => a.category.localeCompare(b.category) || a.tag.localeCompare(b.tag))
 }
 
-function loadOperation(specId) {
-  if (!SPEC_ID.test(specId)) {
-    const error = new Error('Unknown API spec.')
-    error.status = 400
-    error.expose = true
-    throw error
-  }
+async function loadSpec(specId, { external = false } = {}) {
+  const unknown = (status, message) => Object.assign(new Error(message), { status, expose: true })
+  if (!SPEC_ID.test(specId)) throw unknown(400, 'Unknown API spec.')
   const fileName = `${specId}.openapi.json`
   const file = path.join(specDir(), fileName)
-  if (!file.startsWith(specDir() + path.sep) || !fs.existsSync(file)) {
-    const error = new Error('Unknown API spec.')
-    error.status = 400
-    error.expose = true
-    throw error
+  if (file.startsWith(specDir() + path.sep) && fs.existsSync(file)) return { spec: readJson(file), fileName }
+  const row = (await discoveredRows()).find((entry) => entry.id === specId)
+  if (external && row?.kind === 'draft') {
+    if (row.curated?.externalApproval?.spec) return { spec: externalSpec(row.curated.externalApproval.spec), fileName }
+    throw unknown(404, 'API not found.')
   }
-  const spec = readJson(file)
+  if (external && row?.review?.status === 'pending' && row.review.approvedSpec) return { spec: row.review.approvedSpec, fileName }
+  if (row?.kind === 'spec' && row.spec) return { spec: row.spec, fileName }
+  if (row) throw unknown(404, 'No official OpenAPI specification is available for this API. Its draft entry was derived from source code.')
+  throw unknown(400, 'Unknown API spec.')
+}
+
+async function loadOperation(specId, options) {
+  const { spec, fileName } = await loadSpec(specId, options)
   const pathName = Object.keys(spec.paths || {})[0]
   const method = Object.keys(spec.paths?.[pathName] || {})[0]
   const operation = spec.paths?.[pathName]?.[method]
   return { spec, pathName, method, operation, fileName }
 }
 
-export function specDocument(specId) {
-  const { spec } = loadOperation(specId)
+export async function specDocument(specId, options) {
+  const { spec } = await loadSpec(specId, options)
   return spec
 }
 
-export function postmanCollection(specId) {
-  const { spec, pathName, method, operation } = loadOperation(specId)
+export async function postmanCollection(specId, options) {
+  const { spec, pathName, method, operation } = await loadOperation(specId, options)
   const example = operation.requestBody?.content?.['application/json']?.example
   return {
     info: {
@@ -375,7 +562,7 @@ function validateRequest(operation, input) {
 }
 
 export async function tryOperation(input, options = {}) {
-  const { spec, pathName, method, operation } = loadOperation(input.specId)
+  const { spec, pathName, method, operation } = await loadOperation(input.specId)
   const mode = input.mode === 'live' ? 'live' : 'sandbox'
   const responseCode = Object.keys(operation.responses || {})[0] || '200'
   const example = operation.responses?.[responseCode]?.content?.['application/json']?.example ?? {}
@@ -466,6 +653,7 @@ export async function tryOperation(input, options = {}) {
 }
 
 export async function writeSpec(payload) {
+  invalidateHistory()
   const id = payload.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')
   if (!SPEC_ID.test(id)) {
     const error = new Error('Check the required fields and try again.')
@@ -526,6 +714,7 @@ export async function writeSpec(payload) {
   await git(['-c', 'user.name=CoAction Workbench', '-c', 'user.email=workbench@local', 'commit', '-m', `Add ${payload.name} spec`]).catch((error) => {
     if (!/nothing to commit/i.test(String(error.stderr || error.stdout || error.message))) throw error
   })
+  invalidateHistory()
   const apis = await listCatalogApis()
   return apis.find((api) => api.id === id)
 }

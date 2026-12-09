@@ -8,7 +8,16 @@ import { samplePayloads } from '../src/data/samplePayloads.js'
 import cookieParser from 'cookie-parser'
 import { registerUiRoutes } from './uiRoutes.js'
 import { ensureCatalogSourcesSchema, registerCatalogSourceRoutes } from './azureDevOps.js'
-import { registerAuthRoutes, ensureAuthSchema } from './auth.js'
+import { createDiscovery, createEvidenceReader, ensureDiscoverySchema, registerDiscoveredContentRoutes } from './discovery.js'
+import { authorize, ensureOrganizationSchema, registerOrganizationRoutes } from './authz.js'
+import { registerOrganizationAdminRoutes } from './organizations.js'
+import { registerTryItRoutes } from './tryIt.js'
+import { ensureEnvironmentSchema, registerEnvironmentRoutes, seedCatalogServerCandidates } from './environments.js'
+import { ensureAccessRequestSchema, registerAccessRequestRoutes } from './accessRequests.js'
+import { ensureDocumentsSchema, registerDocumentRoutes } from './documents.js'
+import { registerAuthRoutes, ensureAuthSchema, assertAuthReady } from './auth.js'
+import { csrfProtection } from './csrf.js'
+import { ensureWorkflowSchema } from './workflows.js'
 
 const PORT = Number(process.env.PORT || 8787)
 const DB_SCHEMA = process.env.DB_SCHEMA || 'public'
@@ -35,6 +44,20 @@ async function withClient(work) {
 
 async function query(sql, params = []) {
   return withClient((client) => client.query(sql, params))
+}
+
+async function transaction(work) {
+  return withClient(async (client) => {
+    await client.query('BEGIN')
+    try {
+      const result = await work((sql, params = []) => client.query(sql, params))
+      await client.query('COMMIT')
+      return result
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    }
+  })
 }
 
 async function tryDownloadInsert(payload, createdAt) {
@@ -654,18 +677,47 @@ async function startServer() {
   await seedDatabase()
   await ensureAuthSchema(query)
   await ensureCatalogSourcesSchema(query)
+  await ensureDiscoverySchema(query)
+  await ensureOrganizationSchema(query)
+  await ensureAccessRequestSchema(query)
+  await ensureDocumentsSchema(query)
+  await ensureEnvironmentSchema(query)
+  await ensureWorkflowSchema(query)
+  await assertAuthReady(query)
 
   const app = express()
+  // IIS ARR forwards from loopback; trust only that hop for client IP (rate limiting) and X-Forwarded-Proto.
+  app.set('trust proxy', 'loopback')
   app.use(cors())
   app.use(express.json())
   app.use(cookieParser())
+  app.use('/api', csrfProtection)
+  // Sandbox / Try It and global API upload were removed; legacy handlers below are unreachable.
+  const gone = (_req, res) => res.status(410).json({ message: 'This feature has been removed.' })
+  app.use(['/api/catalog/try', '/api/test-run', '/api/runs', '/api/environments', '/api/v1', '/mock-api'], gone)
+  app.post('/api/apis', gone)
+  app.use('/api', authorize(query))
 
   // Auth first so /api/auth/* stays available regardless of the catalog routes below.
   registerAuthRoutes(app, { query })
 
   // Registered first so the workbench UI contract wins over the older catalog routes below.
-  registerUiRoutes(app, { query })
-  registerCatalogSourceRoutes(app, { query })
+  const evidence = createEvidenceReader(query)
+  const workflows = registerUiRoutes(app, { query, evidence })
+  // After each successful repository sync, affected integration workflows are re-evaluated and versioned.
+  const discovery = createDiscovery(query, {
+    onCompleted: ({ specIds }) => workflows.refreshWorkflows(specIds)
+      .then((results) => { const changed = results.filter((entry) => entry.version && !entry.error); if (changed.length) console.log(`[workflows] re-evaluated ${changed.length} workflow(s) after sync`) })
+      .catch((error) => console.error('[workflows] refresh after sync failed:', error.message)),
+  })
+  registerCatalogSourceRoutes(app, { query, discovery })
+  registerDiscoveredContentRoutes(app, { query, evidence })
+  registerOrganizationRoutes(app, { query, transaction })
+  registerOrganizationAdminRoutes(app, { query, transaction })
+  registerTryItRoutes(app, { query, workflowFor: workflows.workflowFor })
+  registerEnvironmentRoutes(app, { query })
+  registerAccessRequestRoutes(app, { query, transaction })
+  registerDocumentRoutes(app, { query, express })
 
   app.get('/api/health', async (_req, res) => {
     try {
@@ -1672,6 +1724,8 @@ async function startServer() {
     console.log(`Backend listening on http://localhost:${PORT}`)
     console.log(`Schema: ${DB_SCHEMA}`)
     console.log(`Database: ${process.env.DB_NAME}`)
+    discovery.startScheduler()
+    seedCatalogServerCandidates(query).catch((error) => console.error('[environments] catalog server candidates failed:', error.message))
   })
 }
 
