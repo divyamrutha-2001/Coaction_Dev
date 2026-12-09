@@ -32,10 +32,12 @@ $changed = $false
 for ($i = 0; $i -lt $lines.Count; $i++) {
   if ($lines[$i] -match '^\s*CATALOG_DIR\s*=') {
     $value = ($lines[$i] -split '=', 2)[1].Trim().Trim('"')
-    if ($value -and -not (Test-Path $value)) { $lines[$i] = 'CATALOG_DIR='; $changed = $true }
+    if ($value -and -not (Test-Path (Join-Path $value 'openapi\*.openapi.json'))) { $lines[$i] = 'CATALOG_DIR='; $changed = $true }
   }
 }
-if ($changed) { [IO.File]::WriteAllLines($envFile, $lines, $utf8); Ok 'CATALOG_DIR pointed to a missing folder; cleared so the bundled catalog\ is used' } else { Ok 'CATALOG_DIR is fine' }
+if ($changed) { [IO.File]::WriteAllLines($envFile, $lines, $utf8); Ok 'CATALOG_DIR pointed to a folder without OpenAPI specs; cleared so the bundled catalog\ is used' } else { Ok 'CATALOG_DIR is fine' }
+$specCount = @(Get-ChildItem (Join-Path $app 'catalog\openapi') -Filter '*.openapi.json' -ErrorAction SilentlyContinue).Count
+if ($specCount) { Ok "Bundled catalog has $specCount OpenAPI specs (tags and examples come from these)" } else { Warn 'catalog\openapi has no specs: Context Tags and Examples will be empty' }
 $showcase = (Get-Content (Join-Path $app 'ecosystem.config.cjs') -Raw) -match "DEMO_OPEN:\s*'true'"
 if ($showcase) {
   Ok 'Open showcase (DEMO_OPEN=true): no sign-in, so no demo password is needed'

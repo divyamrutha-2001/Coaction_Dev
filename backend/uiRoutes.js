@@ -6,6 +6,7 @@ import {
   postmanCollection,
   specDocument,
   syncCatalog,
+  withoutReadmeTemplate,
 } from './catalog.js'
 import { answerQuestion, displayApiName, requestHelp, starterQuestions } from './assistant.js'
 import { buildIntegrationGuide, operationsOf, pickDocuments } from './integrationGuide.js'
@@ -14,7 +15,7 @@ import { executableEnvironments } from './tryIt.js'
 import { contractStatus } from './environments.js'
 import { buildFieldIndex, buildWorkflow, describeOperation, flagConfirmationsForReview, latestVersion, listConfirmations, listVersions, recordVersion, saveConfirmation, withdrawConfirmation } from './workflows.js'
 
-const RANGE_DAYS = { '7d': 7, '30d': 30, '90d': 90 }
+const RANGE_DAYS = { '7d': 7, '30d': 30, '90d': 90, all: null }
 const SELF_BASE_URL = process.env.API_TEST_REAL_BASE_URL || `http://127.0.0.1:${Number(process.env.PORT || 8787)}`
 
 // This database has no access-control tables, so approvals live in memory for the session.
@@ -191,7 +192,7 @@ export function registerUiRoutes(app, { query, evidence = null }) {
       if (!external && item.discovery?.kind === 'draft') {
         if (!item.discovery.generated?.valid) return null
         const { rows } = await query('SELECT generated_spec FROM discovered_apis WHERE id = $1', [item.id])
-        return rows[0]?.generated_spec ? { spec: rows[0].generated_spec, origin: 'generated' } : null
+        return rows[0]?.generated_spec ? { spec: withoutReadmeTemplate(rows[0].generated_spec), origin: 'generated' } : null
       }
       const spec = await specDocument(item.id, { external })
       return { spec, origin: external && item.contract === 'reviewed' ? 'approved' : 'official' }
@@ -558,7 +559,7 @@ export function registerUiRoutes(app, { query, evidence = null }) {
 
   app.get('/api/usage', async (req, res, next) => {
     try {
-      const range = RANGE_DAYS[req.query.range] ? req.query.range : '30d'
+      const range = req.query.range in RANGE_DAYS ? req.query.range : 'all'
       const days = RANGE_DAYS[range]
       const apis = await listCatalogApis()
 
@@ -570,7 +571,7 @@ export function registerUiRoutes(app, { query, evidence = null }) {
                COALESCE(ROUND(AVG(duration_ms)), 0)::int AS latency,
                COUNT(DISTINCT user_email)::int AS consumers
         FROM api_call_logs
-        WHERE called_at >= NOW() - ($1::int * INTERVAL '1 day')
+        WHERE $1::int IS NULL OR called_at >= NOW() - ($1::int * INTERVAL '1 day')
         GROUP BY api_name
         `,
         [days],
@@ -580,7 +581,7 @@ export function registerUiRoutes(app, { query, evidence = null }) {
         `
         SELECT COUNT(DISTINCT user_email)::int AS consumers
         FROM api_call_logs
-        WHERE called_at >= NOW() - ($1::int * INTERVAL '1 day')
+        WHERE $1::int IS NULL OR called_at >= NOW() - ($1::int * INTERVAL '1 day')
         `,
         [days],
       )

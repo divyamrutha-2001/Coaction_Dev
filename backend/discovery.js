@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { parse as parseYaml } from 'yaml'
 import { changedPaths, detectSpec, listRepositoryItems, nextRunAt, openRepository, readRepositoryFile, toSource } from './azureDevOps.js'
 import { recordAudit } from './authz.js'
-import { fileCatalogIds, invalidateDiscovered, setDiscoveredLoader, specHash } from './catalog.js'
+import { fileCatalogIds, invalidateDiscovered, isReadmeTemplate, setDiscoveredLoader, specHash, withoutReadmeTemplate } from './catalog.js'
 import { buildDraftSpec, diffSpecs, parseModels, parseProjectConfig, splitTopLevel, xmlDoc } from './openapiDraft.js'
 import { extractEnvironmentCandidates, specServerCandidates, syncDiscoveredEnvironments, validateTouched } from './environments.js'
 
@@ -369,7 +369,7 @@ export function readmeExcerpt(markdown) {
     current.push(text)
   }
   flush()
-  const chosen = paragraphs.find((p) => p.length >= 30 && !/^([-*+]|\d+\.)\s/.test(p)) || ''
+  const chosen = paragraphs.find((p) => p.length >= 30 && !/^([-*+]|\d+\.)\s/.test(p) && !isReadmeTemplate(p)) || ''
   return clean(chosen.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[*_`]/g, ''), 600)
 }
 
@@ -1066,7 +1066,7 @@ export function registerDiscoveredContentRoutes(app, { query, evidence = createE
       if (row.kind !== 'draft' || !row.generated_spec || !row.evidence?.generated?.valid) throw notFound('No valid source-derived OpenAPI draft is available for this API.')
       res.setHeader('X-Source-Derived', 'true')
       res.setHeader('Cache-Control', 'no-store')
-      res.json(row.generated_spec)
+      res.json(withoutReadmeTemplate(row.generated_spec))
     } catch (error) {
       next(error)
     }

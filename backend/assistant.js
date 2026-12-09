@@ -459,8 +459,8 @@ function answerEnvironment(target, environments, question, level) {
   const tier = Object.entries(TIER_WORDS).find(([, pattern]) => pattern.test(lower))?.[0] || null
   const ready = target.tryEnvironments || []
   const readyIds = new Set(ready.map((env) => env.id))
-  const contractNote = target.contract && !['official', 'reviewed'].includes(target.contract)
-    ? '\n\nTry it out stays off because the contract was generated from source and hasn\'t been reviewed.'
+  const contractNote = target.discovery?.kind === 'draft' && !target.discovery.generated?.valid
+    ? '\n\nTry it out is off because no valid OpenAPI could be generated from this API\'s source code.'
     : ''
 
   // External callers only ever see environments approved for their organization.

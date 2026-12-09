@@ -2,7 +2,7 @@
 // every call re-checks API, operation, organization, environment and the network policy, and pins the checked IP.
 import { assertSpecVisible } from './authz.js'
 import { listCatalogApis, specDocument } from './catalog.js'
-import { checkDestination, contractVerified, getPolicy, pinnedRequest, usableEnvironment } from './environments.js'
+import { checkDestination, contractCallable, getPolicy, pinnedRequest, usableEnvironment } from './environments.js'
 import { templateMatches } from './integrationGuide.js'
 
 const TIMEOUT_MS = 30000
@@ -47,7 +47,7 @@ export async function executableEnvironments(query, principal, items) {
     if (!map.has(env.spec_id)) map.set(env.spec_id, [])
     map.get(env.spec_id).push({ id: env.id, name: env.name, tier: env.tier })
   }
-  return new Map(items.filter((item) => contractVerified(item) && map.has(item.id)).map((item) => [item.id, map.get(item.id)]))
+  return new Map(items.filter((item) => contractCallable(item) && map.has(item.id)).map((item) => [item.id, map.get(item.id)]))
 }
 
 export function registerTryItRoutes(app, { query, workflowFor = null }) {
@@ -88,7 +88,7 @@ export function registerTryItRoutes(app, { query, workflowFor = null }) {
       await assertSpecVisible(query, principal, req.params.specId)
       item = (await listCatalogApis()).find((entry) => entry.id === req.params.specId)
       if (!item) throw fail(404, 'API not found.')
-      if (!contractVerified(item)) throw fail(409, 'Try it out needs an official OpenAPI file or a reviewed generated specification.')
+      if (!contractCallable(item)) throw fail(409, 'Try it out needs an OpenAPI specification; none could be generated from this API\'s source code.')
       env = (await query('SELECT * FROM api_environments WHERE id = $1 AND spec_id = $2', [req.params.envId, item.id])).rows[0]
       const policy = await getPolicy(query)
       if (!env || !usableEnvironment(env, policy, { external: principal.level === 'external' })) throw fail(403, 'This environment is not approved for Try it out.')

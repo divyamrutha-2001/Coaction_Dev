@@ -385,11 +385,6 @@ export default function App() {
           >
             {resolvedTheme === 'dark' ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
           </button>
-          {authConfig.data?.mode === 'demo' && (
-            <span className="hidden rounded-full bg-amber-100 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-amber-900 ring-1 ring-amber-300 sm:inline-flex" title="Non-production demo environment">
-              Non-prod demo{authConfig.data?.readOnly ? ' · read-only' : ''}
-            </span>
-          )}
           {personas.data?.length ? (
             <PersonaMenu
               personas={personas.data}

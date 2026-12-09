@@ -248,6 +248,15 @@ async function discoveredRows() {
 
 const CURATED_FIELDS = ['name', 'desc', 'domain', 'owner', 'tags', 'lifecycle', 'version']
 
+// Azure DevOps' default README text ("TODO: Give a short introduction…") is a placeholder, not documentation.
+export const isReadmeTemplate = (text) => /^\s*(TODO:|If you want to learn more about creating good readme files)/i.test(String(text || ''))
+
+export function withoutReadmeTemplate(spec) {
+  if (!spec?.info || !isReadmeTemplate(spec.info.description)) return spec
+  const { description, ...info } = spec.info
+  return { ...spec, info }
+}
+
 export const specHash = (spec) => createHash('sha256').update(JSON.stringify(spec ?? null)).digest('hex')
 
 const SOURCE_REF = /\s*\([^()]*(?:\/src\/|\.csproj|\.cs\b)[^()]*\)|\s*(?:\/[\w.-]+)+\.(?:cs|csproj)(?::\d+)?/g
@@ -275,7 +284,7 @@ function shapeDiscovered(row) {
   const changelog = (row.history || []).map(toChange)
   const pendingReview = row.review?.status === 'pending' ? row.review : null
   const approval = row.kind === 'draft' ? row.curated?.externalApproval || null : null
-  const readme = evidence.readme?.excerpt || ''
+  const readme = isReadmeTemplate(evidence.readme?.excerpt) ? '' : evidence.readme?.excerpt || ''
   const discovery = {
     kind: row.kind,
     official: row.kind === 'spec',
@@ -291,7 +300,7 @@ function shapeDiscovered(row) {
     swagger: evidence.swagger || null,
     readme: evidence.readme || null,
     endpoints: (evidence.endpoints || []).slice(0, 100),
-    documents: evidence.documents || [],
+    documents: (evidence.documents || []).map((doc) => (isReadmeTemplate(doc.excerpt) ? { ...doc, excerpt: '' } : doc)),
     samples: evidence.samples || [],
     sampleScan: evidence.sampleScan || null,
     requests: evidence.requests || [],

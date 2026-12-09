@@ -411,7 +411,8 @@ export function contractStatus(item) {
   return approval?.current ? 'reviewed' : approval ? 'review-outdated' : 'unreviewed'
 }
 
-export const contractVerified = (item) => ['official', 'reviewed'].includes(contractStatus(item))
+// Try it out needs an operation list to check calls against: an official spec, or a valid source-generated draft (no review required).
+export const contractCallable = (item) => Boolean(item) && (item.discovery?.kind !== 'draft' || Boolean(item.discovery.generated?.valid))
 
 export function usableEnvironment(env, policy, { external = false } = {}) {
   return env.approved && env.enabled && env.verification_status === 'reachable' && (env.tier !== 'production' || policy.allowProduction) && (!external || env.external_allowed)

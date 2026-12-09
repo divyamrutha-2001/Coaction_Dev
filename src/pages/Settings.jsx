@@ -574,7 +574,7 @@ const CONTRACT_LABEL = { official: 'Official OpenAPI', reviewed: 'Generated · r
 function readiness(item, envs) {
   if (!item) return { tone: 'neutral', label: 'Not in library' }
   if (item.tryable) return { tone: 'success', label: 'Try it out ready' }
-  if (!['official', 'reviewed'].includes(item.contract)) return { tone: 'warning', label: 'Contract review needed' }
+  if (item.discovery?.kind === 'draft' && !item.discovery.generated?.valid) return { tone: 'warning', label: 'No valid OpenAPI' }
   if (!envs.length) return { tone: 'warning', label: 'Needs environment' }
   if (envs.some((env) => env.pendingUrl)) return { tone: 'warning', label: 'URL change to review' }
   if (envs.every((env) => env.status === 'blocked')) return { tone: 'danger', label: 'Blocked by network policy' }
@@ -674,8 +674,8 @@ function EnvironmentEditor({ item, envs, canConfigure, admin }) {
   const suggestions = [...new Set(envs.map((env) => env.pendingUrl).filter(Boolean))]
   return (
     <div className="border-t border-line px-3 py-3 text-sm">
-      {!['official', 'reviewed'].includes(item.contract) && (
-        <p className="mb-2 rounded-md bg-amber-50 px-2 py-1 text-xs text-amber-950 dark:bg-amber-500/10 dark:text-amber-200">This contract was generated from source and hasn't been reviewed, so Try it out can't run.</p>
+      {item.discovery?.kind === 'draft' && !item.discovery.generated?.valid && (
+        <p className="mb-2 rounded-md bg-amber-50 px-2 py-1 text-xs text-amber-950 dark:bg-amber-500/10 dark:text-amber-200">No valid OpenAPI could be generated from this API's source code, so Try it out can't run.</p>
       )}
       {envs.length === 0 && <p className="mb-2 text-xs text-ink-muted">No environment URL was found in the repository. Add one below.</p>}
       <ul className="grid gap-1.5">

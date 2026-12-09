@@ -369,6 +369,37 @@ _Last updated: 2026-11-24 (Runtime auth modes; temporary no-sign-in IIS build)_
   - `client.assistantStarters(specId, tab)` passes the context again. The logic in `lib/search/intent.js`, `lib/apiView.js` and `Assistant.jsx` was intact.
 - `App.jsx` matches the Dec 4 build (same routes, nav and header). No DB changes: the workflow tables already existed.
 - Not recoverable from the package: this file's Dec 4 entries (`Dev.zip` has no docs).
+
+## Pushed to GitHub (2026-12-08)
+- Commit `cadb5fc` on `main` at `origin` (`divyamrutha-2001/Coaction_Dev`), on top of `c77c9e6`. 108 files.
+- Secret scan before the push: no `.env` values are in the commit; `.env` and `.env.backup-*` are gitignored.
+- `catalog/` is a nested repo (gitlink pointing at `280b2c7`). Its local spec edits are not part of this push.
+
+## IIS review fixes (2026-12-09)
+- Removed the "Non-prod demo" header badge.
+- Usage & KPIs: added "All time" and made it the default (7/30/90 days remain). `/api/usage?range=all` has no date filter.
+- Azure DevOps README template text ("TODO: Give a short introduction…") is no longer used as a description:
+  - Filtered at read time for the description, document excerpts and the generated draft spec (`isReadmeTemplate` / `withoutReadmeTemplate` in `catalog.js`).
+  - `readmeExcerpt` skips it on future discovery runs.
+  - APIs whose README is only the template now show "No description in the specification or repository."
+- `deploy-iis.ps1`: clears a `CATALOG_DIR` that has no OpenAPI specs (not only a missing one) and reports the bundled spec count. IIS showed 0 tags and no examples because the 15 catalog specs weren't found.
+- Unchanged, by design: Try it out stays off for unreviewed source-generated contracts. There is no UI action to review one yet; only the API `POST /api/catalog/:id/external-approval` exists.
+- Package: `Downloads/coaction-developer-workbench-nonprod-20261209-1233.zip`.
+
+## Try it out without contract review (2026-12-09)
+- Try it out no longer requires a reviewed contract. An official spec or a valid source-generated draft is enough (`contractCallable` in `environments.js`, used by `tryIt.js`).
+- UI and assistant messages updated. The "Contract needs review" badge now reads "Generated contract".
+- External visibility of generated APIs still requires the approved contract (unchanged).
+- Still required: an approved, enabled, reachable environment.
+  - Locally, 43 of 44 generated APIs have none.
+  - Of 89 discovered URLs, 83 are developer `localhost` ports from launch settings (connection refused) and 3 are blocked by the network policy.
+  - Real non-prod base URLs must be added in Configuration → API environments.
+- `scripts/test-onboarding.mjs` updated: it now expects generated contracts to be runnable without review.
+- 2026-12-09, user approved: added `https://api-dev.prosight.net` as the "Development" environment for the 43 generated APIs that lacked one.
+  - Added through `POST /api/api-environments` (43 rows in `api_environments`), the same way BookingAPI's was added. All were auto-approved by the network policy.
+  - All 44 generated APIs are now Try it out ready.
+  - The gateway answers HTTP 503 (seen on the Billing healthcheck and on BookingAPI's original check), so calls go through but the upstream doesn't serve them yet.
+
 ## Completed
 - Dashboard restored to Control Tower layout; Peak calls heartbeat sparkline with hover; dark-mode chips.
 - Upload page aligned to app styling (PageHeader, card, step tiles).

@@ -939,7 +939,7 @@ function saveBlob(blob, fileName) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-const CONTRACT_LABELS = { official: ['success', 'Official contract'], reviewed: ['success', 'Reviewed contract'], 'review-outdated': ['warning', 'Review outdated'], unreviewed: ['warning', 'Contract needs review'] }
+const CONTRACT_LABELS = { official: ['success', 'Official contract'], reviewed: ['success', 'Reviewed contract'], 'review-outdated': ['warning', 'Review outdated'], unreviewed: ['neutral', 'Generated contract'] }
 
 const DOC_VIEWS = [
   { key: 'guide', label: 'Guide', icon: BookOpen },
@@ -1439,7 +1439,7 @@ function SupportingDocuments({ item, user, uploadOpen, setUploadOpen, showList =
 
 function tryMessage(item, user) {
   if (item.tryEnvironments?.length) return 'Choose an environment in the Servers list, then use Try it out. Calls go through the Workbench and are counted in usage; add the API\'s own token with Authorize (it is never stored).'
-  if (item.contract && item.contract !== 'official' && item.contract !== 'reviewed') return 'Try it out is off: this contract was generated from source and hasn\'t been reviewed.'
+  if (item.discovery?.kind === 'draft' && !item.discovery.generated?.valid) return 'Try it out is off: no valid OpenAPI could be generated from this API\'s source code.'
   return `Try it out is off: no approved, reachable environment yet.${user?.canConfigure ? ' Configure one in Configuration → API environments.' : ''}`
 }
 

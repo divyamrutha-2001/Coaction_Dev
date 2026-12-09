@@ -10,6 +10,7 @@ const ranges = [
   { value: '7d', label: '7 days' },
   { value: '30d', label: '30 days' },
   { value: '90d', label: '90 days' },
+  { value: 'all', label: 'All time' },
 ]
 
 const tooltipStyle = {
@@ -21,7 +22,7 @@ const tooltipStyle = {
 }
 
 export default function Usage() {
-  const [range, setRange] = useState('30d')
+  const [range, setRange] = useState('all')
   const [query, setQuery] = useState('')
   const narrow = useNarrow()
   const usage = useQuery({ queryKey: ['usage', range], queryFn: () => api.usage(range) })

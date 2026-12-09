@@ -93,11 +93,7 @@ try {
     return path.replace(/\{[^}]*version[^}]*\}/i, '1').replace(/\{[^}]+\}/g, 'x')
   })()
   const approvalBefore = (await q(`SELECT curated ? 'externalApproval' AS reviewed FROM discovered_apis WHERE id = $1`, [specId])).rows[0].reviewed
-  if (!approvalBefore) {
-    check('unreviewed generated contract cannot be executed', (await call('GET', `/api/try/${specId}/${added.json.id}${subPath}`, employee)).status === 409)
-    check('configurator marks the generated contract reviewed', (await call('POST', `/api/catalog/${specId}/external-approval`, employee)).status === 200)
-    reviewedHere = specId
-  }
+  check('generated contract is executable without review', approvalBefore || (await call('GET', '/api/apis', employee)).json.find((entry) => entry.id === specId)?.tryable === true)
   const ready = (await call('GET', '/api/apis', employee)).json.find((entry) => entry.id === specId)
   check('API becomes executable without restart', ready.tryable === true && ready.tryEnvironments.some((env) => env.id === added.json.id))
   const run = await call('GET', `/api/try/${specId}/${added.json.id}${subPath}`, employee, null, { 'X-Api-Authorization': 'Bearer api-token' })
