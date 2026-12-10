@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { useSearchParams } from 'react-router-dom'
-import { ArrowLeft, BookOpen, ChevronRight, Download, Eye, FileText, FolderOpen, GraduationCap, Info, KeyRound, Lock, LockOpen, MoreHorizontal, Paperclip, Play, PlayCircle, Rocket, Share2, Trash2, Upload as UploadIcon, X } from 'lucide-react'
+import { ArrowLeft, BookOpen, ChevronLeft, ChevronRight, Download, Eye, FileText, FolderOpen, GraduationCap, Info, KeyRound, Lock, LockOpen, MoreHorizontal, Paperclip, Play, PlayCircle, Rocket, Share2, Trash2, Upload as UploadIcon, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '../api/client.js'
 import { displayApiName } from '../lib/apiName.js'
@@ -18,6 +18,40 @@ import GuidedExecution from '../components/workflow/GuidedExecution.jsx'
 
 const tabs = ['Overview', 'Schema', 'Examples', 'Document', 'Change Log']
 const PAGE_SIZE = 24
+const pageCount = (total) => Math.max(1, Math.ceil(total / PAGE_SIZE))
+
+// First, last, current and its neighbours; gaps become an ellipsis.
+function pageNumbers(page, count) {
+  const wanted = [...new Set([1, count, page - 1, page, page + 1])].filter((n) => n >= 1 && n <= count).sort((a, b) => a - b)
+  return wanted.flatMap((n, i) => (i && n - wanted[i - 1] > 1 ? ['gap', n] : [n]))
+}
+
+function Pagination({ page, total, onChange }) {
+  const count = pageCount(total)
+  const first = (page - 1) * PAGE_SIZE + 1
+  const last = Math.min(page * PAGE_SIZE, total)
+  const button = 'inline-flex h-8 min-w-8 items-center justify-center rounded-md border px-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-40'
+  return (
+    <nav aria-label="API list pages" className="flex flex-wrap items-center justify-between gap-3">
+      <span className="text-xs text-ink-muted">Showing {first}–{last} of {total}</span>
+      <div className="flex items-center gap-1">
+        <button type="button" onClick={() => onChange(page - 1)} disabled={page === 1} aria-label="Previous page" className={`${button} border-line bg-surface hover:bg-surface-muted`}>
+          <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+        </button>
+        {pageNumbers(page, count).map((entry, index) => (entry === 'gap'
+          ? <span key={`gap-${index}`} className="px-1 text-sm text-ink-muted" aria-hidden="true">…</span>
+          : (
+            <button key={entry} type="button" onClick={() => onChange(entry)} aria-current={entry === page ? 'page' : undefined} aria-label={`Page ${entry}`} className={`${button} ${entry === page ? 'border-navy bg-navy text-white' : 'border-line bg-surface hover:bg-surface-muted'}`}>
+              {entry}
+            </button>
+          )))}
+        <button type="button" onClick={() => onChange(page + 1)} disabled={page === count} aria-label="Next page" className={`${button} border-line bg-surface hover:bg-surface-muted`}>
+          <ChevronRight className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </div>
+    </nav>
+  )
+}
 const SwaggerPreview = lazy(() => import('../components/SwaggerPreview.jsx'))
 
 const DOMAIN_PALETTE = [
@@ -46,7 +80,7 @@ export default function Library() {
   const [query, setQuery] = useState(() => qParam || '')
   const [domain, setDomain] = useState('')
   const [owner, setOwner] = useState('')
-  const [limit, setLimit] = useState(PAGE_SIZE)
+  const [page, setPage] = useState(1)
   const [tab, setTab] = useState('Overview')
   const [docView, setDocView] = useState('guide')
   const [experience, setExperience] = useState(null)
@@ -54,7 +88,7 @@ export default function Library() {
   const listScroll = useRef(null)
 
   useEffect(() => { setQuery(qParam || '') }, [qParam])
-  useEffect(() => { setLimit(PAGE_SIZE) }, [query, domain, owner, externalTab])
+  useEffect(() => { setPage(1) }, [query, domain, owner, externalTab])
 
   // Deep links (e.g. from the assistant) can open a tab or Swagger; the param is consumed so the same link works again.
   const tabParam = params.get('tab')
@@ -335,7 +369,7 @@ export default function Library() {
             {!external && visible.length === 0 && (
               <EmptyState title="No APIs match" description="Clear a filter or try a shorter search." action={<button type="button" className="rounded-md border bg-surface px-3 py-2 text-sm font-semibold" onClick={clearFilters}>Clear filters</button>} />
             )}
-            {showUnlocked && visible.slice(0, limit).map((item) => (
+            {showUnlocked && visible.slice((Math.min(page, pageCount(visible.length)) - 1) * PAGE_SIZE, Math.min(page, pageCount(visible.length)) * PAGE_SIZE).map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -355,13 +389,8 @@ export default function Library() {
             {showLocked && lockedVisible.map((item) => <LockedApiCard key={item.id} item={item} />)}
             {showLocked && lockedApis.isError && <p className="text-sm text-red-700">Unable to load locked APIs.</p>}
       </div>
-      {showUnlocked && visible.length > limit && (
-        <div className="flex flex-col items-center gap-1">
-          <button type="button" onClick={() => setLimit((current) => current + PAGE_SIZE)} className="rounded-md border border-line bg-surface px-4 py-2 text-sm font-semibold transition hover:bg-surface-muted">
-            Show more
-          </button>
-          <span className="text-xs text-ink-muted">Showing {limit} of {visible.length}</span>
-        </div>
+      {showUnlocked && visible.length > PAGE_SIZE && (
+        <Pagination page={Math.min(page, pageCount(visible.length))} total={visible.length} onChange={(next) => { setPage(next); window.scrollTo({ top: 0, behavior: 'smooth' }) }} />
       )}
       </>)}
     </div>

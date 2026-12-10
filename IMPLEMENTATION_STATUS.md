@@ -399,6 +399,11 @@ _Last updated: 2026-11-24 (Runtime auth modes; temporary no-sign-in IIS build)_
   - Added through `POST /api/api-environments` (43 rows in `api_environments`), the same way BookingAPI's was added. All were auto-approved by the network policy.
   - All 44 generated APIs are now Try it out ready.
   - The gateway answers HTTP 503 (seen on the Billing healthcheck and on BookingAPI's original check), so calls go through but the upstream doesn't serve them yet.
+- Same day, user approved: added the same environment to the 15 catalog-file APIs (15 more `api_environments` rows). All 59 APIs are now Try it out ready.
+
+## API Library pagination (2026-12-09)
+- "Show more" replaced with numbered pagination: 24 per page, previous/next and page numbers, with an ellipsis when there are many pages, plus "Showing X–Y of N".
+- Filters and search reset to page 1. Changing page scrolls to the top.
 
 ## Completed
 - Dashboard restored to Control Tower layout; Peak calls heartbeat sparkline with hover; dark-mode chips.
